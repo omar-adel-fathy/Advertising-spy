@@ -1,6 +1,19 @@
 {
-  "extends": "expo/tsconfig.base",
+  // Expo/React Native app config — inline options equivalent to expo/tsconfig.base
+  // (the base was unresolvable here: no root package.json → broken wrangler deploys)
   "compilerOptions": {
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "esModuleInterop": true,
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "skipLibCheck": true,
     "strict": true,
     "paths": {
       "@/*": [

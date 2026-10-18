@@ -1,0 +1,43 @@
+{
+  // AdSpyer — single Worker: APIs under /api/* + static SPA from ../web/dist
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "adspyer",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-30",
+  "workers_dev": true,
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "observability": { "enabled": true },
+  "vars": {
+    // Public URL of the deployment (leave "auto" to use the x-forwarded host of the request)
+    "SITE_URL": "auto",
+    // Apify actor per platform — verify IDs at apify.com/store, adjust freely
+    "APIFY_ACTOR_TIKTOK": "clockworks/tiktok-scraper",
+    "APIFY_ACTOR_INSTAGRAM": "apify/instagram-scraper",
+    "APIFY_ACTOR_YOUTUBE": "api-ninja/youtube-search-scraper",
+    "APIFY_ACTOR_META_ADS": "apify/facebook-ads-scraper",
+    // Daily caps per user (usage minimizing)
+    "DAILY_ANALYSES": "30",
+    "DAILY_SCOOPS": "10",
+    "DAILY_HARVEST": "5",
+    "DAILY_AGENT": "50"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "adspyer-db",
+      "database_id": "5dd77002-0ea3-4918-b121-be1ae95b6599",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "8ed23c1931654440952a8c1da98af1c8"
+    }
+  ]
+  // Optional: add "triggers": { "crons": ["0 6 * * *"] } later for scheduled harvests
+}

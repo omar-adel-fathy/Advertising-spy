@@ -1,0 +1,22 @@
+{
+  "name": "adspyer-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typecheck": "tsc --noEmit",
+    "setup": "node scripts/setup.mjs",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply DB",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261006.1",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.151.1"
+  },
+  "dependencies": {
+    "hono": "^4.9.0"
+  }
+}

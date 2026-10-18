@@ -1,0 +1,97 @@
+// CreativeCard — one advertising creative in a research grid.
+// Shared by Spy results and the Ads feed so both surfaces scan identically.
+import React, { useState } from 'react';
+import { MediaItem } from '../api';
+import { shortNum } from '../ui';
+import { PlatformTag } from '../lib/platforms';
+import {
+  IconExternal, IconBookmark, IconBookmarkFilled, IconEye, IconHeart,
+  IconComment, IconShare, IconInbox, IconZap,
+} from '../icons';
+
+interface Props {
+  item: MediaItem;
+  saved?: boolean;
+  inReview?: boolean;
+  labelReview?: string;
+  onSave?: () => void;
+  onAnalyze?: () => void;
+  analyzing?: boolean;
+  analyzingLabel: string;
+  analyzeLabel: string;
+  openLabel: string;
+  saveLabel: string;
+}
+
+export default function CreativeCard({
+  item, saved = false, inReview = false, labelReview = '', onSave, onAnalyze, analyzing = false,
+  analyzingLabel, analyzeLabel, openLabel, saveLabel,
+}: Props) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const showImg = item.thumbnail && !imgFailed;
+  const media = (
+    <>
+      {showImg ? (
+        <img src={item.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
+      ) : (
+        <span className="media-fallback"><IconInbox size={22} /></span>
+      )}
+      <span className="creative-badge"><PlatformTag source={item.source} /></span>
+      {inReview ? <span className="creative-inreview">{labelReview}</span> : null}
+      {item.type === 'video' ? (
+        <span className="creative-kind" title={item.type}><IconZap size={14} /></span>
+      ) : null}
+    </>
+  );
+
+  return (
+    <article className="creative">
+      {item.url ? (
+        <a className="creative-media" href={item.url} target="_blank" rel="noreferrer noopener" aria-label={item.title || item.hook || openLabel}>
+          {media}
+        </a>
+      ) : (
+        <div className="creative-media">{media}</div>
+      )}
+      <div className="creative-body">
+        <div className="creative-author">
+          <PlatformTag source={item.source} />
+          <span className="a-handle">@{item.author || '—'}</span>
+          {item.niche ? <span style={{ color: 'var(--atext-faint)' }}>· {item.niche}</span> : null}
+        </div>
+        <p className="creative-text">{item.title || item.hook || item.caption || '—'}</p>
+        <div className="creative-metrics">
+          <span className="m"><IconEye size={13} /> {shortNum(item.metrics.views)}</span>
+          <span className="m"><IconHeart size={13} /> {shortNum(item.metrics.likes)}</span>
+          <span className="m"><IconComment size={13} /> {shortNum(item.metrics.comments)}</span>
+          {item.metrics.shares > 0 ? <span className="m"><IconShare size={13} /> {shortNum(item.metrics.shares)}</span> : null}
+        </div>
+        <div className="creative-actions">
+          {onAnalyze ? (
+            <button className="abtn abtn-sm abtn-primary" disabled={analyzing} onClick={onAnalyze}>
+              {analyzing ? <span className="bspin" /> : <IconZap size={14} />}
+              {analyzing ? analyzingLabel : analyzeLabel}
+            </button>
+          ) : null}
+          {item.url ? (
+            <a className="save-btn" href={item.url} target="_blank" rel="noreferrer noopener" aria-label={openLabel} title={openLabel}>
+              <IconExternal size={15} />
+            </a>
+          ) : null}
+          <span className="spacer" />
+          {onSave ? (
+            <button
+              className={`save-btn${saved ? ' saved' : ''}`}
+              onClick={onSave}
+              aria-label={saveLabel}
+              aria-pressed={saved}
+              title={saveLabel}
+            >
+              {saved ? <IconBookmarkFilled size={15} /> : <IconBookmark size={15} />}
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+}

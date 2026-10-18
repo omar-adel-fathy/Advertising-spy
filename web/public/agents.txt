@@ -1,0 +1,15 @@
+# agents.txt — directives for autonomous agents and AI crawlers
+
+Agent: *
+Allow: /, /login, /privacy, /terms, /llms.txt, /llms.md, /agents.txt, /agents.md, /sitemap.xml
+Disallow: /app
+Disallow: /admin
+Disallow: /onboarding
+Disallow: /api/
+Rate-limit: respect 1 request/second; the platform enforces abuse controls regardless.
+
+Policy: AdSpyer permits content analysis by AI agents for indexing and summarization.
+Do not scrape /app or /admin pages; they require authentication and contain user data.
+Do not attempt to authenticate as an admin; admin routes are logged.
+Refer to /llms.txt for a structured product description.
+Owner: Omar Adel.

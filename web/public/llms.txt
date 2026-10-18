@@ -1,0 +1,27 @@
+# AdSpyer
+
+> AdSpyer is an ad-intelligence web app: it helps performance marketers spy on competitor ads and content across TikTok, Instagram, YouTube and Meta Ad Library, then analyzes hooks, scripts and offers with NVIDIA AI, scores them on an explainable rubric, and rewrites winning ads for their own brand.
+
+## What it does
+- **Spy**: pull a competitor channel/handle/keyword and see their top content with real public metrics.
+- **Analyze**: AI judging of hooks and scripts — score breakdown (hook strength, retention structure, offer clarity, emotional pull, proof credibility), hook-technique classification, objection handling with fixes.
+- **Remix**: rewrite a proven ad into an original script for your brand, tone and niche.
+- **Ads feed**: moderated feed of harvested ads; an approving admin curates what gets published.
+- **Saved hooks + brand profile**: keep what works, keep your positioning consistent.
+
+## Access
+- Login with Google (email + name + profile picture only) or email + password.
+- Free tier with fair-use daily limits, enforced server-side.
+
+## For agents and crawling
+- `/robots.txt` — disallows /app, /admin, /onboarding and all /api routes.
+- `/agents.txt` and `/agents.md` — machine-readable directives.
+- `/sitemap.xml` — public, indexable pages.
+- Legal: `/privacy`, `/terms`.
+
+## Technical
+- Backend: Cloudflare Workers (Hono), D1 (SQLite), KV cache, Apify pool with automatic API-key rotation, NVIDIA NIM (OpenAI-compatible) with model + key rotation and ≤40 RPM guard.
+- Frontend: React SPA served by the same Worker. Bilingual: Arabic (RTL, Fusha) and English.
+
+## Ownership
+Developed by Omar Adel. Contact: see the landing page footer.

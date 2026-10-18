@@ -1,0 +1,38 @@
+# Copy to .dev.vars (local) and set as secrets in production with:
+#   npx wrangler secret put APIFY_API_KEYS  ... etc
+# Multiple keys are comma-separated. The pool rotates automatically when a key
+# hits its quota/limit, so paste every key you own (1..10).
+
+# --- Apify (REQUIRED for live scoop/harvest) ---
+APIFY_API_KEYS=apify_api_Xxxxxxxxxxxxxxxxxxxxxx1,apify_api_Xxxxxxxxxxxxxxxxxxxxxx2
+# Cost control (all optional, safe defaults):
+#   APIFY_BUDGET_USD_PER_KEY  — skip a key once its REAL monthly spend (read
+#                               live from Apify) reaches this USD amount (default 4.5 of the $5 free credit)
+#   APIFY_CACHE_TTL_H         — result-cache hours per scrape (default 6)
+#   APIFY_USAGE_TTL_H         — hours between real usage readings per key (default 6)
+# APIFY_BUDGET_USD_PER_KEY=4.5
+# APIFY_CACHE_TTL_H=6
+# APIFY_USAGE_TTL_H=6
+
+# --- NVIDIA NIM (build.nvidia.com) — REQUIRED for AI analysis ---
+# Free tier: no credit card, ~40 RPM per model. Paste every key you own:
+# https://build.nvidia.com/settings
+NIM_API_KEYS=nvapi-Xxxxxxxxxxxxxxxxxxxxxxxxxxxx1,nvapi-Xxxxxxxxxxxxxxxxxxxxxxxxxxxx2
+# Optional model chain override (first wins, others are fallbacks):
+# NIM_MODELS=nvidia/nemotron-3.5-lightning-30b-a3b,deepseek-ai/deepseek-v4.1-flash,nvidia/nemotron-3-super-120b-a12b
+
+# --- Google OAuth (REQUIRED for Login with Google) ---
+# Create an OAuth client (Web) at console.cloud.google.com
+# Authorized redirect URI: https://YOUR-WORKER.workers.dev/api/auth/google/callback
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# --- Admin panel (/admin) credentials ---
+ADMIN_USER=omar
+ADMIN_PASSWORD=change-me-strong
+
+# --- Session signing (REQUIRED) ---
+JWT_SECRET=run: node -e "console.log(crypto.randomBytes(32).toString('hex'))"
+
+# --- Demo login (for local testing only — MUST stay unset in production) ---
+# DEMO_MODE=on

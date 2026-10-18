@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Allow: /privacy
+Allow: /terms
+Disallow: /app
+Disallow: /admin
+Disallow: /onboarding
+Disallow: /api/
+
+Sitemap: https://adspyer.workers.dev/sitemap.xml

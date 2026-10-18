@@ -34,12 +34,26 @@ yarn-error.*
 .env
 .env*
 
+# local test artifact + throwaway verification screenshots
+/BDFWHOB.pdf
+/verify-*.png
+/agent-*.png
+/live-*.png
+/landing.png
+
 # local AI/tooling state
 .claude/
 .onspace/
 .opencode/
+.playwright-mcp/
+
+# worker local state + secrets (backend/ lives in this same repo)
+backend/.dev.vars
+backend/.wrangler/
+.local/share/
 
 # typescript
 *.tsbuildinfo
 
 app-example
+.opencode
