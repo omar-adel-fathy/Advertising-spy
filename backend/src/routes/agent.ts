@@ -439,6 +439,7 @@ agent.post('/run', async (c) => {
     .map((h) => ({ role: h.role as 'user' | 'assistant', text: String(h.text).slice(0, 1500) }));
   const competitors = (body.competitors ?? []).map((x) => String(x).slice(0, 60)).filter(Boolean).slice(0, 8);
   const attachText = (body.attachments ?? [])
+    .filter((d) => String(d.text ?? '').trim())
     .slice(0, 3)
     .map((d) => `FILE ${d.name}:\n${String(d.text).slice(0, 8000)}`)
     .join('\n')
@@ -531,7 +532,7 @@ ${savedBlock || '(none)'}`
     };
     const memory = await loadMemory(c.env, user.id);
     const finish = async () => {
-      const res = await runChatAgent(ctx, { message, history, memory, brandBlock, attachText, queries });
+      const res = await runChatAgent(ctx, { message, history, memory, brandBlock, attachText, queries, images: attachImages });
       await logEvent(c.env, user.id, 'agent.chat', `${res.judgedBy}:${ctx.searched.length} searches${res.aiError ? ':' + res.aiError : ''}`);
       return {
         chat: { text: res.text, judgedBy: res.judgedBy },

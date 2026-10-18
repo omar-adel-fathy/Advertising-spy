@@ -26,6 +26,8 @@ interface Turn {
   aiError?: string;
   /** attachment names carried by a user turn */
   files?: string[];
+  /** small previews of images the user attached (shown in the bubble + history) */
+  thumbs?: string[];
   meta?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean; livePulled?: number; liveQueries?: string[]; liveError?: string };
 }
 
@@ -37,8 +39,26 @@ interface Attachment {
   /** rendered page snapshots for image-only PDFs (AI reads them visually) */
   images?: string[];
   imageOnly?: boolean;
+  /** small preview for image uploads */
+  thumb?: string;
   /** true while parseDoc is still extracting — the chip shows a spinner */
   reading?: boolean;
+}
+
+/** Browser-side downscale so a phone photo becomes a ~150KB JPEG the vision model can read. */
+async function shrinkImage(file: File, max: number, quality: number): Promise<string> {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  const g = c.getContext('2d');
+  if (!g) throw new Error('NO_CANVAS');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return c.toDataURL('image/jpeg', quality);
 }
 
 const SUGGEST_ICONS = [IconRadar, IconInbox, IconSpark, IconZap];
@@ -96,7 +116,7 @@ export default function Agent() {
   // ------------------------------------------------------------ attachments
   const onFiles = async (list: FileList) => {
     const picked = Array.from(list);
-    if (files.length + picked.length > 3) {
+    if (files.length + picked.length > 5) {
       push(t('agent_files_max'));
       if (fileRef.current) fileRef.current.value = '';
       return;
@@ -112,6 +132,11 @@ export default function Agent() {
         setFiles((prev) => prev.map((x) => (x.id === ph.id ? { ...x, ...patch, reading: false } : x)));
       const task = (async () => {
         try {
+          if (f.type.startsWith('image/')) {
+            const [full, thumb] = await Promise.all([shrinkImage(f, 1280, 0.82), shrinkImage(f, 220, 0.7)]);
+            apply({ name: f.name, text: '', images: [full], imageOnly: true, thumb });
+            return;
+          }
           const parsed = await extractDocText(f);
           if (!parsed.text.trim() && !parsed.images?.length) {
             drop();
@@ -345,16 +370,17 @@ export default function Agent() {
   // ------------------------------------------------------------ send
   const send = useCallback(
     async (raw?: string) => {
-      const message = (raw ?? input).trim();
+      const hasImg = files.some((f) => f.thumb && !f.reading);
+      const message = (raw ?? input).trim() || (hasImg ? t('agent_img_default') : '');
       if (!message || busy || parsing) return;
       setInput('');
       // snapshot usable attachments only — never ship a still-reading file
       const sentFiles = files
         .filter((f) => !f.reading)
-        .map((f) => ({ name: f.name, text: f.text, images: f.images ?? undefined }));
+        .map((f) => ({ name: f.name, text: f.text, images: f.images ?? undefined, thumb: f.thumb }));
       if (sentFiles.length) setFiles([]);
       {
-        const n: Turn[] = [...turnsRef.current, { role: 'user', text: message, files: sentFiles.map((f) => f.name) }];
+        const n: Turn[] = [...turnsRef.current, { role: 'user', text: message, files: sentFiles.filter((f) => !f.thumb).map((f) => f.name), thumbs: sentFiles.flatMap((f) => (f.thumb ? [f.thumb] : [])) }];
         turnsRef.current = n;
         setTurns(n);
       }
@@ -373,7 +399,7 @@ export default function Agent() {
         };
         const onStep = (st: AgentStep) =>
           setSteps((prev) => (prev.some((x) => x.id === st.id) ? prev.map((x) => (x.id === st.id ? st : x)) : [...prev, st]));
-        const r = await api.agentRunStream({ message, mode, lang, attachments: sentFiles, history }, onStep, onAds);
+        const r = await api.agentRunStream({ message, mode, lang, attachments: sentFiles.map(({ name, text, images }) => ({ name, text, images })), history }, onStep, onAds);
         const meta = r.data;
         let after: Turn[];
         if (mode === 'chat' && r.chat) {
@@ -495,6 +521,13 @@ export default function Agent() {
             <div key={i} className={`agent-msg agent-msg-${x.role}`}>
               {x.role === 'user' ? (
                 <div className="agent-bubble agent-bubble-user">
+                  {x.thumbs?.length ? (
+                    <div className="agent-msg-thumbs">
+                      {x.thumbs.map((u, k) => (
+                        <img key={k} src={u} alt="" />
+                      ))}
+                    </div>
+                  ) : null}
                   <div>{x.text}</div>
                   {x.files && x.files.length ? (
                     <div className="agent-msg-files">
@@ -570,11 +603,13 @@ export default function Agent() {
             <div className="agent-files">
               {files.map((f) => (
                 <span className={`agent-file${f.reading ? ' reading' : ''}`} key={f.id}>
-                  <IconFile size={13} />
+                  {f.thumb ? <img className="agent-file-thumb" src={f.thumb} alt="" /> : <IconFile size={13} />}
                   <span className="agent-file-name" dir="ltr">{f.name}</span>
                   <span className="agent-file-meta">
                     {f.reading
                       ? t('agent_files_reading')
+                      : f.thumb
+                        ? t('agent_files_photo')
                       : f.imageOnly && f.images?.length
                         ? t('agent_files_images').replace('{n}', String(f.images.length))
                         : t('brand_docs_chars').replace('{n}', String(f.text.length))}
@@ -613,7 +648,7 @@ export default function Agent() {
               type="file"
               className="agent-file-input"
               multiple
-              accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.csv,.json"
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.csv,.json,image/*"
             />
             {/* label association opens the OS file dialog natively — no JS in
                 the critical path; the button look lives on the label */}
@@ -636,10 +671,19 @@ export default function Agent() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={listening ? t('agent_listening') : t('agent_composer_ph')}
               dir="auto"
+              onPaste={(e) => {
+                const imgs = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
+                if (imgs.length) {
+                  e.preventDefault();
+                  const dt = new DataTransfer();
+                  imgs.forEach((f) => dt.items.add(f));
+                  void onFilesRef.current(dt.files);
+                }
+              }}
               disabled={busy}
               aria-label={t('agent_composer_ph')}
             />
-            <button type="submit" className="agent-send" disabled={busy || parsing || !input.trim()} aria-label={t('agent_send')}>
+            <button type="submit" className="agent-send" disabled={busy || parsing || (!input.trim() && !files.some((f) => f.thumb))} aria-label={t('agent_send')}>
               {busy || parsing ? <span className="bspin" /> : <IconArrowUp size={17} />}
             </button>
           </form>

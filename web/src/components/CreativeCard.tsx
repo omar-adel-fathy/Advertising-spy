@@ -6,7 +6,7 @@ import { shortNum } from '../ui';
 import { PlatformTag } from '../lib/platforms';
 import {
   IconExternal, IconBookmark, IconBookmarkFilled, IconEye, IconHeart,
-  IconComment, IconShare, IconInbox, IconZap,
+  IconComment, IconShare, IconInbox, IconZap, IconClock, IconPlay,
 } from '../icons';
 
 interface Props {
@@ -16,6 +16,10 @@ interface Props {
   labelReview?: string;
   onSave?: () => void;
   onAnalyze?: () => void;
+  /** opens the full-screen viewer; without it the media links out to the source */
+  onOpen?: () => void;
+  /** e.g. "Active 12 days" — Meta ads have no public metrics, longevity is the signal */
+  runningLabel?: string;
   analyzing?: boolean;
   analyzingLabel: string;
   analyzeLabel: string;
@@ -24,7 +28,7 @@ interface Props {
 }
 
 export default function CreativeCard({
-  item, saved = false, inReview = false, labelReview = '', onSave, onAnalyze, analyzing = false,
+  item, saved = false, inReview = false, labelReview = '', onSave, onAnalyze, onOpen, runningLabel, analyzing = false,
   analyzingLabel, analyzeLabel, openLabel, saveLabel,
 }: Props) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -39,14 +43,19 @@ export default function CreativeCard({
       <span className="creative-badge"><PlatformTag source={item.source} /></span>
       {inReview ? <span className="creative-inreview">{labelReview}</span> : null}
       {item.type === 'video' ? (
-        <span className="creative-kind" title={item.type}><IconZap size={14} /></span>
+        <span className="creative-kind" title={item.type}><IconPlay size={14} /></span>
       ) : null}
+      {item.media && item.media.length > 1 ? <span className="creative-count">1/{item.media.length}</span> : null}
     </>
   );
 
   return (
     <article className="creative">
-      {item.url ? (
+      {onOpen ? (
+        <button type="button" className="creative-media" onClick={onOpen} aria-label={item.title || item.hook || openLabel}>
+          {media}
+        </button>
+      ) : item.url ? (
         <a className="creative-media" href={item.url} target="_blank" rel="noreferrer noopener" aria-label={item.title || item.hook || openLabel}>
           {media}
         </a>
@@ -61,10 +70,13 @@ export default function CreativeCard({
         </div>
         <p className="creative-text">{item.title || item.hook || item.caption || '—'}</p>
         <div className="creative-metrics">
-          <span className="m"><IconEye size={13} /> {shortNum(item.metrics.views)}</span>
-          <span className="m"><IconHeart size={13} /> {shortNum(item.metrics.likes)}</span>
-          <span className="m"><IconComment size={13} /> {shortNum(item.metrics.comments)}</span>
+          {/* only real numbers — Meta's Ad Library publishes no views/likes, so no fake zeros */}
+          {runningLabel ? <span className="m m-strong"><IconClock size={13} /> {runningLabel}</span> : null}
+          {item.metrics.views > 0 ? <span className="m"><IconEye size={13} /> {shortNum(item.metrics.views)}</span> : null}
+          {item.metrics.likes > 0 ? <span className="m"><IconHeart size={13} /> {shortNum(item.metrics.likes)}</span> : null}
+          {item.metrics.comments > 0 ? <span className="m"><IconComment size={13} /> {shortNum(item.metrics.comments)}</span> : null}
           {item.metrics.shares > 0 ? <span className="m"><IconShare size={13} /> {shortNum(item.metrics.shares)}</span> : null}
+          {item.cta ? <span className="m">{item.cta}</span> : null}
         </div>
         <div className="creative-actions">
           {onAnalyze ? (

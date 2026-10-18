@@ -271,6 +271,38 @@ async function inspectAd(ctx: ChatCtx, nRaw: unknown): Promise<string> {
   return `INSPECTED #${n} (${ad.author || '?'})\nFRAME (what is visible): ${visual ?? 'not readable'}\nSPEECH (transcript): ${speech?.text.slice(0, 1500) ?? (ad.type === 'video' ? 'no audio could be transcribed' : 'static image — no speech')}`;
 }
 
+/** The user's own images: read by a vision model so the text-protocol agent can work from what is actually in them. */
+async function readUserImages(ctx: ChatCtx, images: string[], message: string): Promise<string> {
+  const imgs = images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 4);
+  if (!imgs.length) return '';
+  const ar = ctx.lang === 'ar';
+  ctx.emit?.({ id: 'imgs', text: ar ? `بشوف ${imgs.length} صورة رفعتها…` : `Looking at your ${imgs.length} image${imgs.length > 1 ? 's' : ''}…`, state: 'run' });
+  const out = await Promise.all(
+    imgs.map(async (url, i) => {
+      const run = await nimGenerate(
+        ctx.env,
+        [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `A business owner uploaded this picture for their marketing assistant. Their request: "${message.slice(0, 300)}". Describe in ${ar ? 'Arabic' : 'English'}, max 170 words, ONLY what is visible: what the product/place/person/ad is, packaging and logo, every piece of readable text (quote exactly), colors, style/mood, setting, and anything useful for making ads from it. No guessing beyond the image.`,
+              },
+              { type: 'image_url', image_url: { url } },
+            ],
+          },
+        ],
+        { maxTokens: 500, temperature: 0.2, timeoutMs: 45_000 },
+      );
+      return run.text ? `[image ${i + 1}] ${run.text.trim().slice(0, 1000)}` : `[image ${i + 1}] (could not be read)`;
+    }),
+  );
+  const ok = out.some((x) => !x.endsWith('(could not be read)'));
+  ctx.emit?.({ id: 'imgs', text: ar ? (ok ? 'قريت صورك' : 'ما قدرتش أقرا الصور') : ok ? 'Read your images' : 'Could not read the images', state: ok ? 'ok' : 'fail' });
+  return out.join('\n');
+}
+
 // ------------------------------------------------------------------ chat history
 
 /** Past conversations — the agent's long-term episodic memory (table from migration 0004). */
@@ -342,6 +374,7 @@ HOW TO WORK
 2. If a search returns ERROR, say the real reason in one short sentence, still give what you know, and suggest the next concrete step.
 3. Never invent metrics, ad copy or quotes. Cite only what the tools returned.
 4. Ask a short clarifying question only when the request is truly ambiguous; otherwise act.
+5a. IMAGES the user attached (their product, logo, shop, packaging, an existing ad, a competitor screenshot) appear under ATTACHED IMAGES. Base your work on them: name what you see, then make what was asked (ad concepts, scripts, captions, AI image/video generator prompts) using the exact product, colors, text and style visible in them. Save durable brand facts you see (product, colors, style) with remember.
 5. Use MEMORY (below) and the conversation so far; do not ask for things you already know.
 6. Final answers: short paragraphs or bullets, plain text, no JSON, no markdown headings. Write in ONE language only (the user's) — never mix in words from other languages; brand names and quoted ad copy may stay in their original language.
 ${lang === 'ar' ? 'Reply in natural Egyptian Arabic.' : 'Reply in English.'}
@@ -367,15 +400,16 @@ export interface ChatResult {
 
 export async function runChatAgent(
   ctx: ChatCtx,
-  p: { message: string; history: HistoryTurn[]; memory: string[]; brandBlock: string; attachText: string; queries: string[] },
+  p: { message: string; history: HistoryTurn[]; memory: string[]; brandBlock: string; attachText: string; queries: string[]; images?: string[] },
 ): Promise<ChatResult> {
   const recent = await recentChatsBlock(ctx.env, ctx.userId);
+  const seen = await readUserImages(ctx, p.images ?? [], p.message);
   const msgs: Msg[] = [
     { role: 'system', content: chatSystem(ctx.lang) },
     ...p.history.slice(-10).map((h) => ({ role: h.role, content: h.text.slice(0, 1500) })),
     {
       role: 'user',
-      content: `MEMORY:\n${p.memory.length ? p.memory.map((m) => `- ${m}`).join('\n') : '(empty)'}\nEARLIER CHATS (use recall_chats for details):\n${recent}\nBRAND: ${p.brandBlock}\n${p.attachText ? `FILES:\n${p.attachText.slice(0, 6000)}\n` : ''}\nMESSAGE: ${p.message}`,
+      content: `MEMORY:\n${p.memory.length ? p.memory.map((m) => `- ${m}`).join('\n') : '(empty)'}\nEARLIER CHATS (use recall_chats for details):\n${recent}\nBRAND: ${p.brandBlock}\n${p.attachText ? `FILES:\n${p.attachText.slice(0, 6000)}\n` : ''}${seen ? `ATTACHED IMAGES (the user's own pictures, read by vision — treat as ground truth):\n${seen}\n` : ''}\nMESSAGE: ${p.message}`,
     },
   ];
 
