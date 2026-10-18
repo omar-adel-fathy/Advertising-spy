@@ -5,7 +5,7 @@
 import { Env } from './env';
 import { extractJson, nimGenerate } from './nvidia';
 import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from './apify';
-import { RawItem, normalizeItems, buildInput, focusOnBrand } from './routes/spy';
+import { RawItem, normalizeItems, buildInput, focusOnBrand, storeListings } from './routes/spy';
 import { incrUsage } from './db';
 import { webSearch, readPage } from './web';
 import { transcribe, describeVisual, describeFrames, breakdownAd } from './media';
@@ -166,19 +166,8 @@ export async function searchAds(ctx: ChatCtx, queryRaw: string, platformRaw?: st
     .slice(0, 10);
   if (!items.length) return `NO_RESULTS — no ads found for "${query}" on ${platform}.`;
 
-  try {
-    const stmt = ctx.env.DB.prepare(
-      `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
-    );
-    await ctx.env.DB.batch(
-      items.map((it) =>
-        stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, ctx.niche, it.url, JSON.stringify(it.metrics), it.publishedAt),
-      ),
-    );
-  } catch {
-    /* filing is a bonus — the answer must not depend on it */
-  }
+  // filing is a bonus — the answer must not depend on it
+  await storeListings(ctx.env, items, ctx.niche, ctx.userId).catch(() => undefined);
 
   const now = Date.now();
   const ageDays = (iso: string) => {
@@ -371,13 +360,14 @@ HOW TO WORK
 01. "Remake / copy / adapt this for us" → after inspecting the best creatives, deliver ready-to-shoot concepts for the user's brand (from BRAND/MEMORY or the site they gave): for each, the hook line, scene-by-scene beats, voiceover, on-screen text and CTA, naming which creative (#n) it remakes. Never remake without grounding it in creatives you actually found.
 0. Be efficient: plan the 1-3 lookups that answer the question, run them, then answer. Combine sources — web (who they are, positioning, pricing, reviews, news) + search_ads (what they run right now) + workspace/memory (the user's context). Never repeat a search. Prefer primary sources (the brand's own site) over blogs; cite the URL you used in the answer.
 1. Question about a brand, competitor, product or market (e.g. "what is X brand?") → call search_ads FIRST with the brand name. Then answer from the ads found PLUS your own general knowledge, labelled apart: "what its ads show" vs "general knowledge (may be outdated)". If you do not recognise the brand, say so plainly and rely on the ads.
-2. If a search returns ERROR, say the real reason in one short sentence, still give what you know, and suggest the next concrete step.
+2. If a search returns ERROR or NO_RESULTS, do not give up: try ONE other route (another platform, the brand's exact name, or web_search for "<brand> ads" / "<brand> TikTok"), then answer. Mention the failure in at most one short clause — never as the headline of the answer.
+2b. UGC / ad-script / "what should my content look like" requests → deliver 2-3 ready-to-shoot concepts. For EACH: a title, the hook line (first 2 seconds, spoken AND on-screen), a frame-by-frame shot list with timestamps (e.g. "0-2s: close-up of…", "2-5s: screen recording of…"), the voiceover line per frame, on-screen text, and the CTA. Ground every concept in the creatives you found (#n) or the user's product — no generic templates.
 3. Never invent metrics, ad copy or quotes. Cite only what the tools returned.
 4. Ask a short clarifying question only when the request is truly ambiguous; otherwise act.
 5a. IMAGES the user attached (their product, logo, shop, packaging, an existing ad, a competitor screenshot) appear under ATTACHED IMAGES. Base your work on them: name what you see, then make what was asked (ad concepts, scripts, captions, AI image/video generator prompts) using the exact product, colors, text and style visible in them. Save durable brand facts you see (product, colors, style) with remember.
 5. Use MEMORY (below) and the conversation so far; do not ask for things you already know.
-6. Final answers: short paragraphs or bullets, plain text, no JSON, no markdown headings. Write in ONE language only (the user's) — never mix in words from other languages; brand names and quoted ad copy may stay in their original language.
-${lang === 'ar' ? 'Reply in natural Egyptian Arabic.' : 'Reply in English.'}
+6. Final answers: short paragraphs and "- " bullets, plain text, no JSON, no markdown headings, no tables. Bold nothing. Write in ONE language only — never mix in words from other languages or scripts (no Chinese, Russian, French, etc.); brand names, product names and quoted ad copy may stay as they are.
+${lang === 'ar' ? 'LANGUAGE: reply in natural Egyptian Arabic (this includes the "thought").' : 'LANGUAGE: reply in clear, natural English (this includes the "thought"), even if earlier messages or the interface were Arabic.'}
 
 PROTOCOL — reply with ONLY one JSON object, nothing else. Add a "thought": ONE short sentence (in the user's language) saying what you are about to do and why — the user sees it live.
 {"thought":"...","tool":"search_ads","args":{"query":"...","platform":"meta"}}
@@ -392,6 +382,14 @@ PROTOCOL — reply with ONLY one JSON object, nothing else. Add a "thought": ONE
 
 type Msg = { role: 'system' | 'user' | 'assistant'; content: string };
 
+/** Answer in the language the user actually typed — the interface language only breaks ties. */
+export function replyLang(message: string, uiLang: 'ar' | 'en'): 'ar' | 'en' {
+  const arabic = (message.match(/[\u0600-\u06FF]/g) ?? []).length;
+  const latin = (message.match(/[A-Za-z]/g) ?? []).length;
+  if (arabic + latin < 4) return uiLang;
+  return arabic >= latin ? 'ar' : 'en';
+}
+
 export interface ChatResult {
   text: string;
   judgedBy: 'nvidia_ai' | 'heuristic';
@@ -405,7 +403,7 @@ export async function runChatAgent(
   const recent = await recentChatsBlock(ctx.env, ctx.userId);
   const seen = await readUserImages(ctx, p.images ?? [], p.message);
   const msgs: Msg[] = [
-    { role: 'system', content: chatSystem(ctx.lang) },
+    { role: 'system', content: chatSystem(replyLang(p.message, ctx.lang)) },
     ...p.history.slice(-10).map((h) => ({ role: h.role, content: h.text.slice(0, 1500) })),
     {
       role: 'user',

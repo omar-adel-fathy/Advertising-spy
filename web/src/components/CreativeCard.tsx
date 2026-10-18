@@ -2,11 +2,12 @@
 // Shared by Spy results and the Ads feed so both surfaces scan identically.
 import React, { useState } from 'react';
 import { MediaItem } from '../api';
+import { useLang } from '../i18n';
 import { shortNum } from '../ui';
 import { PlatformTag } from '../lib/platforms';
 import {
   IconExternal, IconBookmark, IconBookmarkFilled, IconEye, IconHeart,
-  IconComment, IconShare, IconInbox, IconZap, IconClock, IconPlay,
+  IconComment, IconShare, IconInbox, IconZap, IconClock, IconPlay, IconExpand,
 } from '../icons';
 
 interface Props {
@@ -31,8 +32,14 @@ export default function CreativeCard({
   item, saved = false, inReview = false, labelReview = '', onSave, onAnalyze, onOpen, runningLabel, analyzing = false,
   analyzingLabel, analyzeLabel, openLabel, saveLabel,
 }: Props) {
+  const { t } = useLang();
   const [imgFailed, setImgFailed] = useState(false);
+  // hovering a video card plays a silent preview right in the grid
+  const [hover, setHover] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const showImg = item.thumbnail && !imgFailed;
+  const isVideo = item.type === 'video';
+  const previewUrl = item.videoUrl || item.media?.find((m) => m.type === 'video')?.url;
   const media = (
     <>
       {showImg ? (
@@ -40,9 +47,16 @@ export default function CreativeCard({
       ) : (
         <span className="media-fallback"><IconInbox size={22} /></span>
       )}
+      {hover && previewUrl && !previewFailed ? (
+        <video className="creative-preview" src={previewUrl} muted autoPlay loop playsInline preload="none" onError={() => setPreviewFailed(true)} />
+      ) : null}
       <span className="creative-badge"><PlatformTag source={item.source} /></span>
       {inReview ? <span className="creative-inreview">{labelReview}</span> : null}
-      {item.type === 'video' ? (
+      {onOpen ? (
+        <span className={`creative-open${isVideo ? ' is-video' : ''}`} aria-hidden="true">
+          {isVideo ? <IconPlay size={22} /> : <IconExpand size={18} />}
+        </span>
+      ) : isVideo ? (
         <span className="creative-kind" title={item.type}><IconPlay size={14} /></span>
       ) : null}
       {item.media && item.media.length > 1 ? <span className="creative-count">1/{item.media.length}</span> : null}
@@ -52,7 +66,15 @@ export default function CreativeCard({
   return (
     <article className="creative">
       {onOpen ? (
-        <button type="button" className="creative-media" onClick={onOpen} aria-label={item.title || item.hook || openLabel}>
+        <button
+          type="button"
+          className="creative-media"
+          onClick={onOpen}
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          aria-label={isVideo ? t('card_play') : t('card_view')}
+          title={isVideo ? t('card_play') : t('card_view')}
+        >
           {media}
         </button>
       ) : item.url ? (

@@ -103,11 +103,27 @@ export async function nimGenerate(
   opts?: { maxTokens?: number; temperature?: number; rpmSoftLimit?: number; timeoutMs?: number; budgetMs?: number },
 ): Promise<NimRun> {
   const run = await nimOnly(env, messages, opts);
-  if (run.text) return run;
   // NIM down / rate-limited / out of budget → Cloudflare Workers AI answers instead of
   // the user getting a fake local heuristic. Text-only (image parts are dropped).
-  const fb = await workersAiGenerate(env, messages, opts);
-  return fb ?? run;
+  const out = run.text ? run : ((await workersAiGenerate(env, messages, opts)) ?? run);
+  if (out.text) out.text = stripStrayScripts(out.text, messages);
+  return out;
+}
+
+// CJK, kana, hangul, Cyrillic, Thai, Devanagari, Hebrew, full-width forms
+const STRAY = /[\u0400-\u04FF\u0590-\u05FF\u0900-\u097F\u0E00-\u0E7F\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]+/g;
+
+/** Multilingual models (DeepSeek, Qwen-family) leak words from other scripts into
+ * Arabic/English replies (Chinese button labels, Cyrillic fragments). Drop any script the prompt
+ * itself never contained — quoted ads in that script keep it. */
+export function stripStrayScripts(text: string, messages: ChatMessage[]): string {
+  const prompt = messages.map((m) => (typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '')).join(' '))).join(' ');
+  if (new RegExp(STRAY.source).test(prompt)) return text;
+  return text
+    .replace(STRAY, '')
+    .replace(/\[\s*\]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +([\u060C,.:;!?])/g, '$1');
 }
 
 const CF_TEXT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';

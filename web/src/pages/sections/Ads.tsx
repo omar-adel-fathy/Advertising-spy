@@ -8,6 +8,7 @@ import { AnalysisModal } from '../../components/AnalysisReport';
 import CreativeCard from '../../components/CreativeCard';
 import AdViewer from '../../components/AdViewer';
 import { APP_PLATFORMS } from '../../lib/platforms';
+import { useSavedAds } from '../../lib/savedAds';
 import { IconInbox, IconZap, IconAlert } from '../../icons';
 
 export default function Ads() {
@@ -25,6 +26,15 @@ export default function Ads() {
   const [report, setReport] = useState<{ item: MediaItem; result: AnalysisResult } | null>(null);
   const [viewer, setViewer] = useState<MediaItem | null>(null);
   const [, push] = useToast();
+  const { isSaved, toggle } = useSavedAds();
+
+  const save = async (item: MediaItem) => {
+    try {
+      push((await toggle(item)) ? t('save_ok') : t('removed'));
+    } catch (err) {
+      push(t(friendlyError((err as Error & { code?: string }).code)));
+    }
+  };
 
   const load = async () => {
     setLoadBusy(true);
@@ -141,8 +151,11 @@ export default function Ads() {
               item={it}
               inReview={it.status === 'pending'}
               labelReview={t('ads_in_review')}
+              saved={isSaved(it.id)}
+              onSave={() => save(it)}
               onAnalyze={() => analyze(it)}
               onOpen={() => setViewer(it)}
+              runningLabel={it.runningDays ? t('running_days', { n: String(it.runningDays) }) : undefined}
               analyzing={analyzing === it.id}
               analyzingLabel={t('analyzing')}
               analyzeLabel={t('analyze')}

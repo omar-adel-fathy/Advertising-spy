@@ -10,7 +10,7 @@ import { getUserById, dailyUsage, incrUsage } from '../db';
 import { jsonError, readSession } from '../auth';
 import { logEvent } from '../audit';
 import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from '../apify';
-import { RawItem, normalizeItems, buildInput } from './spy';
+import { RawItem, normalizeItems, buildInput, storeListings } from './spy';
 import { allowedMediaUrl, transcribe, breakdownAd, describeFrames } from '../media';
 import { runChatAgent, loadMemory, clearMemory, ChatCtx, HistoryTurn } from '../agentChat';
 
@@ -217,10 +217,6 @@ async function liveCompetitorSweep(env: Env, message: string, scoopCapLeft: numb
   let pulled = 0;
   let error: string | undefined;
   const done: string[] = [];
-  const stmt = env.DB.prepare(
-    `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
-  );
   for (const q of queries) {
     if (done.length >= LIVE_QUERIES_CAP) break;
     const run = await cachedRun<RawItem[]>(env, actorForPlatform(env, 'meta'), buildInput(env, 'meta', q), apifyCacheTtlSec(env, 12), { timeoutSec: 300 });
@@ -234,11 +230,7 @@ async function liveCompetitorSweep(env: Env, message: string, scoopCapLeft: numb
       .sort((a, b) => rank(b) - rank(a))
       .slice(0, LIVE_ITEMS_CAP);
     if (!items.length) continue;
-    await env.DB.batch(
-      items.map((it) =>
-        stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, niche || '', it.url, JSON.stringify(it.metrics), it.publishedAt),
-      ),
-    );
+    await storeListings(env, items, niche || '', null);
     pulled += items.length;
     done.push(q);
     if (pulled >= LIVE_ITEMS_CAP) break; // one productive sweep is enough — saves credit

@@ -5,9 +5,14 @@
 import React, { useState } from 'react';
 import { api, FoundAd } from '../api';
 import { useLang } from '../i18n';
-import { shortNum } from '../ui';
+import { shortNum, useToast } from '../ui';
 import { PlatformTag } from '../lib/platforms';
-import { IconPlay, IconExternal, IconEye, IconHeart, IconComment, IconSpark, IconInbox } from '../icons';
+import { foundToItem, useSavedAds } from '../lib/savedAds';
+import AdViewer from './AdViewer';
+import {
+  IconPlay, IconExternal, IconEye, IconHeart, IconComment, IconSpark, IconInbox,
+  IconBookmark, IconBookmarkFilled, IconExpand,
+} from '../icons';
 
 const FIRST_SHOWN = 6;
 
@@ -58,6 +63,17 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [viewing, setViewing] = useState(false);
+  const [, push] = useToast();
+  const { isSaved, toggle } = useSavedAds();
+  const saved = isSaved(ad.id);
+  const save = async () => {
+    try {
+      push((await toggle(foundToItem(ad), { text: ad.hook })) ? t('save_ok') : t('removed'));
+    } catch {
+      push(t('err_generic'));
+    }
+  };
 
   // every creative file of the ad/post (carousel cards, extra videos); falls back to the single main one
   const slides: { type: 'video' | 'image'; url: string; poster?: string }[] = ad.media?.length
@@ -177,12 +193,27 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
             {busy ? <span className="bspin dim" /> : <IconSpark size={13} />}
             {busy ? t('agent_ad_reading') : inspected ? t('agent_ad_details') : t('agent_ad_inspect')}
           </button>
+          <span className="spacer" />
+          <button type="button" className="save-btn" onClick={() => setViewing(true)} aria-label={t('card_view')} title={t('card_view')}>
+            <IconExpand size={14} />
+          </button>
           {ad.url ? (
             <a className="save-btn" href={ad.url} target="_blank" rel="noreferrer noopener" aria-label={t('agent_ad_open')} title={t('agent_ad_open')}>
               <IconExternal size={14} />
             </a>
           ) : null}
+          <button
+            type="button"
+            className={`save-btn${saved ? ' saved' : ''}`}
+            onClick={save}
+            aria-pressed={saved}
+            aria-label={t('save_ad')}
+            title={saved ? t('saved') : t('save_ad')}
+          >
+            {saved ? <IconBookmarkFilled size={14} /> : <IconBookmark size={14} />}
+          </button>
         </div>
+        {viewing ? <AdViewer item={foundToItem(ad)} onClose={() => setViewing(false)} /> : null}
         {err ? <p className="adcard-err">{err}</p> : null}
         {open && (inspected || ad.visual || ad.transcript) ? (
           <div className="adcard-read">

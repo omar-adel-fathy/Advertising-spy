@@ -1,5 +1,6 @@
 // Shared UI primitives for AdSpyer web
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth';
 import { useLang } from './i18n';
@@ -140,16 +141,37 @@ export function Toast({ message, onDone }: { message: string; onDone?: () => voi
   return <div className="toast">{message}</div>;
 }
 
+/** Renders overlays at the app root. A dialog nested inside the page would be
+ * positioned against any transformed/animated ancestor instead of the viewport
+ * (it then opened half off-screen); inside .app-shell it keeps the app theme vars. */
+export function Portal({ children }: { children: React.ReactNode }): React.ReactElement {
+  return createPortal(children, document.querySelector('.app-shell') ?? document.body);
+}
+
+/** Locks page scrolling while an overlay is open (nested overlays restore correctly). */
+export function useScrollLock(): void {
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, []);
+}
+
 export function Modal({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  useScrollLock();
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   }, [onClose]);
   return (
-    <div className="modal-back" onClick={onClose}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>{children}</div>
-    </div>
+    <Portal>
+      <div className="modal-back" onClick={onClose} role="dialog" aria-modal="true">
+        <div className="card modal" onClick={(e) => e.stopPropagation()}>{children}</div>
+      </div>
+    </Portal>
   );
 }
 

@@ -5,7 +5,7 @@ import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from '../
 import { dailyUsage, incrUsage } from '../db';
 import { logEvent } from '../audit';
 import { jsonError, readSession, verifyAdminToken } from '../auth';
-import { MediaItem, RawItem, normalizeItems, buildInput } from './spy';
+import { MediaItem, RawItem, normalizeItems, buildInput, storeListings } from './spy';
 
 export const ads = new Hono<{ Bindings: Env }>();
 
@@ -25,6 +25,8 @@ export interface ListingRow {
   published_at: string | null;
   status: string;
   created_at: string;
+  /** JSON: videoUrl, media[], avatar, link, cta, runningDays… (migration 0007) */
+  extra?: string;
 }
 
 function rowToItem(r: unknown): MediaItem {
@@ -44,7 +46,26 @@ function rowToItem(r: unknown): MediaItem {
     metrics: safeMetrics(row.metrics),
     publishedAt: row.published_at ?? row.created_at,
     status: row.status,
+    ...safeExtra(row.extra),
   };
+}
+
+function safeExtra(raw: string | undefined): Partial<MediaItem> {
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw) as Partial<MediaItem>;
+    const out: Partial<MediaItem> = {};
+    if (typeof o.videoUrl === 'string' && o.videoUrl) out.videoUrl = o.videoUrl;
+    if (Array.isArray(o.media) && o.media.length) out.media = o.media.filter((m) => m && typeof m.url === 'string');
+    for (const k of ['avatar', 'link', 'cta'] as const) if (typeof o[k] === 'string' && o[k]) out[k] = o[k];
+    if (typeof o.runningDays === 'number') out.runningDays = o.runningDays;
+    if (typeof o.active === 'boolean') out.active = o.active;
+    if (typeof o.organic === 'boolean') out.organic = o.organic;
+    if (Array.isArray(o.platforms)) out.platforms = o.platforms.map(String);
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 function safeMetrics(m: string): MediaItem['metrics'] {
@@ -125,14 +146,6 @@ ads.post('/harvest', async (c) => {
     Array.isArray(run.items) ? (run.items as RawItem[]) : [],
   ).slice(0, 30);
 
-  const stmt = c.env.DB.prepare(
-    `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
-  );
-  await c.env.DB.batch(
-    items.map((it) =>
-      stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, niche || it.niche, it.url, JSON.stringify(it.metrics), it.publishedAt),
-    ),
-  );
+  await storeListings(c.env, items, niche, isAdmin ? 'admin' : userSub);
   return c.json({ ok: true, harvested: items.length });
 });

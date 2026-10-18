@@ -12,6 +12,7 @@ import { APP_PLATFORMS, PlatformTag } from '../../lib/platforms';
 import { AnalysisModal } from '../../components/AnalysisReport';
 import CreativeCard from '../../components/CreativeCard';
 import AdViewer from '../../components/AdViewer';
+import { useSavedAds } from '../../lib/savedAds';
 import { shortNum } from '../../ui';
 import {
   IconSearch, IconExternal, IconClock, IconAlert, IconInbox, IconClose,
@@ -87,7 +88,7 @@ export default function Spy() {
   const [report, setReport] = useState<{ item: MediaItem; result: AnalysisResult } | null>(null);
   const [sort, setSort] = useState<SortKey>('recent');
   const [typeFilter, setTypeFilter] = useState<'all' | 'video' | 'image'>('all');
-  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  const { isSaved, toggle } = useSavedAds();
   const [recent, setRecent] = useState<RecentEntry[]>(loadRecent);
   // one search bar, one button: the intent chips choose ads vs accounts
   const [intent, setIntent] = useState<'ads' | 'track'>('ads');
@@ -243,15 +244,7 @@ export default function Spy() {
 
   const save = async (item: MediaItem) => {
     try {
-      await api.savedAdd({
-        text: (item.caption || item.title || '').slice(0, 300),
-        source: item.source,
-        author: item.author,
-        // the whole creative, so Saved can show + play + download it later
-        item: { ...item, caption: (item.caption || '').slice(0, 2000) },
-      });
-      setSavedIds((prev) => new Set(prev).add(item.id));
-      push(t('save_ok'));
+      push((await toggle(item)) ? t('save_ok') : t('removed'));
     } catch (err) {
       push(t(friendlyError((err as Error & { code?: string }).code)));
     }
@@ -632,7 +625,7 @@ export default function Spy() {
                 <CreativeCard
                   key={it.id}
                   item={it}
-                  saved={savedIds.has(it.id)}
+                  saved={isSaved(it.id)}
                   onSave={() => save(it)}
                   onAnalyze={() => analyze(it)}
                   onOpen={() => setViewer(it)}
@@ -667,8 +660,6 @@ export default function Spy() {
           onClose={() => setViewer(null)}
           onAnalyze={() => analyze(viewer)}
           analyzing={analyzing === viewer.id}
-          onSave={() => save(viewer)}
-          saved={savedIds.has(viewer.id)}
         />
       ) : null}
 

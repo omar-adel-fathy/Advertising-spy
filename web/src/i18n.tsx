@@ -623,6 +623,10 @@ export const DICT: Record<string, Pair> = {
   // shared UI
   loading: { en: 'Loading…', ar: 'جاري التحميل…' },
   save_ok: { en: 'Saved.', ar: 'تم الحفظ.' },
+  removed: { en: 'Removed from Saved.', ar: 'اتشال من المحفوظات.' },
+  viewer_play_source: { en: 'Play this video on the platform', ar: 'شغّل الفيديو على المنصة' },
+  card_play: { en: 'Play video', ar: 'شغّل الفيديو' },
+  card_view: { en: 'View full ad', ar: 'شوف الإعلان كامل' },
   coming_soon: { en: 'Coming right up.', ar: 'على الطريق.' },
   lang_toggle: { en: 'عربي', ar: 'EN' },
   // spy: advertiser-first flow, viewer, organic

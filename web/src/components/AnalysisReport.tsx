@@ -5,7 +5,8 @@
 import React, { useEffect, useState } from 'react';
 import { AnalysisResult, MediaItem, RemixResult, api, friendlyError } from '../api';
 import { useLang } from '../i18n';
-import { ScoreRing, shortNum, useToast } from '../ui';
+import { Portal, ScoreRing, shortNum, useScrollLock, useToast } from '../ui';
+import { useSavedAds } from '../lib/savedAds';
 import { PlatformTag } from '../lib/platforms';
 import { IconAlert, IconBookmark, IconBookmarkFilled, IconClock, IconClose, IconCopy, IconWand, IconZap } from '../icons';
 
@@ -86,6 +87,7 @@ function RemixForBrand({ text }: { text: string }) {
 export default function AnalysisReport({
   result,
   savedIds,
+  item,
   itemText,
   onSaved,
   onRetry,
@@ -94,6 +96,8 @@ export default function AnalysisReport({
 }: {
   result: AnalysisResult;
   savedIds?: Set<string>;
+  /** the analysed creative — saving then files the whole ad (playable in Saved), not just the hook text */
+  item?: MediaItem | null;
   itemText?: string;
   onSaved?: () => void;
   /** re-run the analysis (offered when the AI was unreachable) */
@@ -105,17 +109,35 @@ export default function AnalysisReport({
   const { t, lang } = useLang();
   const isAI = result.judgedBy === 'nvidia_ai';
 
+  const [, push] = useToast();
+  const { isSaved, toggle } = useSavedAds();
+  const [savedText, setSavedText] = useState(false);
+  const [saving, setSaving] = useState(false);
   const saveHook = async () => {
-    await api.savedAdd({
-      text: result.hookText || itemText?.slice(0, 140) || '',
-      hookType: result.hookType,
-      source: 'analysis',
-      author: '',
-    });
-    onSaved?.();
+    setSaving(true);
+    try {
+      if (item) {
+        const now = await toggle(item, { text: result.hookText || itemText?.slice(0, 140), hookType: result.hookType });
+        if (now) onSaved?.();
+        else push(t('removed'));
+      } else if (!savedText) {
+        await api.savedAdd({
+          text: result.hookText || itemText?.slice(0, 140) || '',
+          hookType: result.hookType,
+          source: 'analysis',
+          author: '',
+        });
+        setSavedText(true);
+        onSaved?.();
+      }
+    } catch (err) {
+      push(t(friendlyError((err as Error & { code?: string }).code)));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const saved = savedIds ? savedIds.has(result.hookText) : false;
+  const saved = item ? isSaved(item.id) : savedText || (savedIds ? savedIds.has(result.hookText) : false);
 
   // only numbers the platform really published — no wall of "unavailable"
   const realFacts = (
@@ -276,8 +298,8 @@ export default function AnalysisReport({
       {itemText ? (
         <div className="media-actions">
           <button className="abtn abtn-sm abtn-ghost" onClick={() => window.print()}>{t('print_report')}</button>
-          <button className="abtn abtn-sm abtn-soft" onClick={saveHook}>
-            {saved ? <IconBookmarkFilled size={14} /> : <IconBookmark size={14} />}
+          <button className="abtn abtn-sm abtn-soft" onClick={saveHook} disabled={saving} aria-pressed={saved}>
+            {saving ? <span className="bspin dim" /> : saved ? <IconBookmarkFilled size={14} /> : <IconBookmark size={14} />}
             {saved ? t('saved') : t('save')}
           </button>
         </div>
@@ -323,21 +345,18 @@ export function AnalysisModal({
   onSaved?: () => void;
 }) {
   const { t } = useLang();
+  useScrollLock();
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', h);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', h);
-      document.body.style.overflow = prev;
-    };
+    return () => window.removeEventListener('keydown', h);
   }, [onClose]);
 
   const text = item ? item.caption || item.title || item.hook || '' : '';
   const thumb = item?.thumbnail || item?.media?.find((m) => m.type === 'image')?.url || item?.media?.[0]?.poster;
 
   return (
+    <Portal>
     <div className="amodal-back" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('analysis_title')}>
       <div className="amodal" onClick={(e) => e.stopPropagation()}>
         <header className="amodal-head">
@@ -360,9 +379,10 @@ export function AnalysisModal({
           </button>
         </header>
         <div className="amodal-body">
-          <AnalysisReport result={result} itemText={text || undefined} onRetry={onRetry} retrying={retrying} onSaved={onSaved} showRemix />
+          <AnalysisReport result={result} item={item} itemText={text || undefined} onRetry={onRetry} retrying={retrying} onSaved={onSaved} showRemix />
         </div>
       </div>
     </div>
+    </Portal>
   );
 }

@@ -347,7 +347,7 @@ export const api = {
     req<{ result: RemixResult; judgedBy: string }>('/analysis/remix', { method: 'POST', body: JSON.stringify(body) }),
 
   savedList: () => req<{ items: SavedHook[] }>('/account/saved'),
-  savedAdd: (payload: Partial<SavedHook>) => req<{ ok: true }>('/account/saved', { method: 'POST', body: JSON.stringify(payload) }),
+  savedAdd: (payload: Partial<SavedHook>) => req<{ ok: true; id?: string }>('/account/saved', { method: 'POST', body: JSON.stringify(payload) }),
   savedDelete: (id: string) => req<{ ok: true }>(`/account/saved/${id}`, { method: 'DELETE' }),
 
   brandGet: () => req<{ brand: Brand | null }>('/account/brand'),

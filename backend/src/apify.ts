@@ -137,10 +137,11 @@ export function budgetUsdPerKey(env: Env): number {
   return Number.isFinite(n) && n > 0 ? n : 4.5; // $5 free credit minus safety margin
 }
 
-/** Max USD a single actor run may charge (default 0.40 — a $5 free key survives ~12 runs). */
+/** Max USD a single actor run may charge (default 0.60 — Apify rejects caps under the
+ * actor's own minimum, currently $0.50, with a 400 max-total-charge-usd-below-minimum). */
 export function maxRunUsd(env: Env): number {
-  const n = parseFloat((env as unknown as Record<string, string | undefined>).APIFY_MAX_RUN_USD ?? '0.4');
-  return Number.isFinite(n) && n > 0 ? n : 0.4;
+  const n = parseFloat((env as unknown as Record<string, string | undefined>).APIFY_MAX_RUN_USD ?? '0.6');
+  return Number.isFinite(n) && n > 0 ? n : 0.6;
 }
 
 /** Reads a key's REAL monthly spend from Apify (cached; null when unreadable — never invented). */
@@ -281,22 +282,29 @@ export async function apifyRun<T = unknown>(
     attempted += 1;
 
     // Hard per-run spend/size caps (pay-per-event/result actors): no single run may eat a key's credit.
-    const url = `https://api.apify.com/v2/acts/${actorID(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(keys[idx])}&timeout=${opts?.timeoutSec ?? 240}&maxTotalChargeUsd=${maxRunUsd(env)}&maxItems=40`;
+    const call = (chargeUsd: number) =>
+      fetch(
+        `https://api.apify.com/v2/acts/${actorID(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(keys[idx])}&timeout=${opts?.timeoutSec ?? 240}&maxTotalChargeUsd=${chargeUsd}&maxItems=40`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+      );
     try {
       let res: Response;
+      let text: string;
       try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-        });
+        res = await call(maxRunUsd(env));
+        text = await res.text();
+        // the actor raised its minimum charge cap → retry once at exactly that minimum
+        const min = res.status === 400 ? chargeMinimum(text) : null;
+        if (min !== null && min <= 2) {
+          res = await call(min);
+          text = await res.text();
+        }
       } catch (e) {
         // network error → record for diagnostics ONLY (no trip — the key is fine)
         st.lastError = e instanceof Error ? `net:${e.message.slice(0, 60)}` : 'net:error';
         await saveState(env, keys, states);
         continue;
       }
-      const text = await res.text();
 
       if (res.ok) {
         st.usedToday += 1;
@@ -346,6 +354,14 @@ export async function apifyRun<T = unknown>(
     return { ok: false, items: null, error: 'ALL_KEYS_EXHAUSTED', allKeysExhausted: true, lastStatus };
   }
   return { ok: false, items: null, error: 'APIFY_FAILED', lastStatus };
+}
+
+/** "Maximum cost per run is less than the allowed minimum of $0.50" → 0.5 */
+function chargeMinimum(text: string): number | null {
+  const { type, message } = parseApifyError(text);
+  if (!/max-total-charge-usd-below-minimum/i.test(type)) return null;
+  const n = parseFloat(/\$\s*([\d.]+)/.exec(message)?.[1] ?? '');
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 const ACTOR_LEVEL_ERRORS = /actor-is-not-rented|actor-not-found|record-not-found|invalid-input|schema-validation|actor-memory-limit|insufficient-permissions/i;

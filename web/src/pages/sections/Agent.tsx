@@ -8,7 +8,7 @@ import { api, AgentReport, AgentStep, FoundAd, ChatSummary, friendlyError } from
 import AdEmbeds from '../../components/AdEmbed';
 import { useLang } from '../../i18n';
 import { useAuth } from '../../auth';
-import { useToast } from '../../ui';
+import { Portal, useToast } from '../../ui';
 import { parseDoc as extractDocText } from '../../lib/docText';
 import { applyKit, kitFromAnalysis } from '../../lib/brandKit';
 import RichText from '../../components/RichText';
@@ -105,23 +105,44 @@ export default function Agent() {
   }, [turns]);
 
   // follow the conversation: a new message always jumps to the bottom; live progress
-  // (thinking steps, ads streaming in) only follows if the user hasn't scrolled up to read
+  // (thinking steps, ads streaming in, images finishing loading) keeps following
+  // unless the user scrolled up to read. Scrolling is instant on purpose: a smooth
+  // scroll fires intermediate scroll events that read as "user scrolled away" and
+  // used to unpin the thread after the first jump.
   const pinnedRef = useRef(true);
   const lastCountRef = useRef(0);
+  const toBottom = () => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
   const onThreadScroll = () => {
     const el = scrollRef.current;
     if (el) pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   };
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
     const newTurn = turns.length !== lastCountRef.current;
     lastCountRef.current = turns.length;
-    if (!newTurn && !pinnedRef.current) return;
-    pinnedRef.current = true;
-    // after layout (images/embeds) so we land on the real bottom
-    requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight, behavior: newTurn ? 'auto' : 'smooth' }));
+    if (newTurn) pinnedRef.current = true;
+    if (!pinnedRef.current) return;
+    toBottom();
+    requestAnimationFrame(toBottom); // again after layout
   }, [turns, busy, liveAds, steps]);
+  // content that grows on its own (images, videos, expanding cards) — stay glued to the bottom
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (pinnedRef.current) toBottom();
+    });
+    const watch = () => Array.from(el.children).forEach((c) => ro.observe(c));
+    watch();
+    const mo = new MutationObserver(watch);
+    mo.observe(el, { childList: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [started]);
 
   // the greeting speaks to the BUSINESS, not the personal Google account —
   // the brand name wins once the user has named their company
@@ -477,7 +498,7 @@ export default function Agent() {
       </div>
 
       {drawer ? (
-        <>
+        <Portal>
           <div className="agent-drawer-back" onClick={() => setDrawer(false)} />
           <aside className="agent-drawer" dir={rtl ? 'rtl' : 'ltr'} aria-label={t('agent_history_title')}>
             <div className="agent-drawer-head">
@@ -524,7 +545,7 @@ export default function Agent() {
               )}
             </div>
           </aside>
-        </>
+        </Portal>
       ) : null}
 
       {!started ? (

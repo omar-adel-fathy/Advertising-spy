@@ -10,6 +10,7 @@ import { PlatformTag } from '../../lib/platforms';
 import { AnalysisModal } from '../../components/AnalysisReport';
 import CreativeCard from '../../components/CreativeCard';
 import AdViewer from '../../components/AdViewer';
+import { forgetSaved } from '../../lib/savedAds';
 import { IconBookmark, IconInbox, IconTrash } from '../../icons';
 
 export default function Saved() {
@@ -38,9 +39,10 @@ export default function Saved() {
     setRemoving(true);
     try {
       await api.savedDelete(s.id);
+      forgetSaved(s.id);
       setItems((prev) => (prev ?? []).filter((x) => x.id !== s.id));
       setConfirm(null);
-      push(t('save_ok'));
+      push(t('removed'));
     } catch {
       push(t('err_generic'));
     } finally {
@@ -142,7 +144,15 @@ export default function Saved() {
       ) : null}
 
       {viewer ? (
-        <AdViewer item={viewer} onClose={() => setViewer(null)} onAnalyze={() => analyze(viewer)} analyzing={analyzing === viewer.id} />
+        <AdViewer
+          item={viewer}
+          onClose={() => {
+            setViewer(null);
+            void load(); // the viewer can un-save the ad
+          }}
+          onAnalyze={() => analyze(viewer)}
+          analyzing={analyzing === viewer.id}
+        />
       ) : null}
 
       {report ? (

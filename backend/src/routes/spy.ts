@@ -476,16 +476,24 @@ spy.get('/lookup', async (c) => {
   return c.json({ items, cached: false, remainingToday: Math.max(0, cap - used - 1) });
 });
 
-/** Upserts scraped creatives into the Ads library as 'approved' (auto-approval). */
+/** The playable part of a creative that the listings columns do not cover. */
+export function listingExtra(it: MediaItem): string {
+  const { videoUrl, media, avatar, link, cta, runningDays, active, platforms, organic } = it;
+  return JSON.stringify({ videoUrl, media: media?.slice(0, 12), avatar, link, cta, runningDays, active, platforms, organic });
+}
+
+/** Upserts scraped creatives into the Ads library as 'approved' (auto-approval).
+ * A re-scrape refreshes the media (platform CDN links are signed and expire). */
 export async function storeListings(env: Env, items: MediaItem[], niche: string, by: string | null): Promise<void> {
   if (!items.length) return;
   const stmt = env.DB.prepare(
-    `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_by, created_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',?14,datetime('now'))`,
+    `INSERT INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_by, extra, created_at)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',?14,?15,datetime('now'))
+     ON CONFLICT(id) DO UPDATE SET thumbnail = excluded.thumbnail, type = excluded.type, metrics = excluded.metrics, extra = excluded.extra`,
   );
   await env.DB.batch(
     items.map((it) =>
-      stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, niche || it.niche, it.url, JSON.stringify(it.metrics), it.publishedAt, by),
+      stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, niche || it.niche, it.url, JSON.stringify(it.metrics), it.publishedAt, by, listingExtra(it)),
     ),
   );
 }

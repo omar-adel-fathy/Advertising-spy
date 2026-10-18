@@ -38,8 +38,8 @@ account.post('/saved', async (c) => {
     json = JSON.stringify(payload);
   }
   if (json.length > 24_000) return jsonError('TOO_LARGE', 413);
-  await c.env.DB.prepare('INSERT INTO saved_hooks (user_id, payload) VALUES (?1, ?2)').bind(user.id, json).run();
-  return c.json({ ok: true });
+  const r = await c.env.DB.prepare('INSERT INTO saved_hooks (user_id, payload) VALUES (?1, ?2)').bind(user.id, json).run();
+  return c.json({ ok: true, id: String(r.meta.last_row_id) });
 });
 
 account.delete('/saved/:id', async (c) => {
