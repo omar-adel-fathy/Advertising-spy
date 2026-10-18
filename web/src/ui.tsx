@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth';
 import { useLang } from './i18n';
 import { useTheme } from './themeProvider';
+import { CREDIT } from './credit';
 
 /** Official-style sun / moon glyphs for the theme toggle (no emojis). */
 function ThemeGlyph({ mode }: { mode: 'light' | 'dark' }): React.ReactElement {
@@ -98,14 +99,20 @@ export function TopBar({ ghost = false }: { ghost?: boolean }): React.ReactEleme
   );
 }
 
-/** Footer with the required "Developed by Omar Adel" credit. */
+/** Developer + company credit. Rendered in every footer and watched by guardCredit(). */
+export function DevCredit(): React.ReactElement {
+  const { t } = useLang();
+  return <span className="made-by" data-adspyer-credit="">{t('footer_made')} · {CREDIT.company}</span>;
+}
+
+/** Footer with the required developer and company credit. */
 export function Footer(): React.ReactElement {
   const { t } = useLang();
   return (
     <footer className="footer">
       <div className="container footer-inner">
         <LogoMark size={28} />
-        <span>© {new Date().getFullYear()} AdSpyer — <span className="made-by">{t('footer_made')}</span></span>
+        <span>© {new Date().getFullYear()} AdSpyer — <DevCredit /></span>
         <span className="spacer" />
         <Link to="/privacy">{t('footer_privacy')}</Link>
         <Link to="/terms">{t('footer_terms')}</Link>

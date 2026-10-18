@@ -88,7 +88,7 @@ ads.get('/filters', async (c) => {
 });
 
 // Harvest: pulls fresh items by niche straight from the platforms via Apify.
-// Auth: admin key OR logged-in user within their daily cap. Items always land as 'pending' for moderation.
+// Auth: admin key OR logged-in user within their daily cap. Items are auto-approved (no manual moderation queue).
 ads.post('/harvest', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { platform?: string; niche?: string; query?: string };
   const platform = (body.platform ?? 'tiktok').toLowerCase();
@@ -127,7 +127,7 @@ ads.post('/harvest', async (c) => {
 
   const stmt = c.env.DB.prepare(
     `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',datetime('now'))`,
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
   );
   await c.env.DB.batch(
     items.map((it) =>

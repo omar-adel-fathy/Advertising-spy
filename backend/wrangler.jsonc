@@ -5,6 +5,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-09-30",
   "workers_dev": true,
+  // Ship a minified bundle with mangled names and no source maps, so the code stored
+  // on Cloudflare (dashboard "Edit code" / script download API) is not readable source.
+  "minify": true,
+  "keep_names": false,
+  "upload_source_maps": false,
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",

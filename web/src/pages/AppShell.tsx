@@ -12,7 +12,7 @@ import { api } from '../api';
 import { useAuth } from '../auth';
 import { useLang } from '../i18n';
 import { useTheme } from '../themeProvider';
-import { LogoMark } from '../ui';
+import { DevCredit, LogoMark } from '../ui';
 import '../app.css';
 import {
   IconRadar, IconMonitorPlay, IconFlask, IconBookmark, IconTag,
@@ -286,6 +286,8 @@ export default function AppShell() {
 
         <footer className="app-foot">
           <span>© {new Date().getFullYear()} AdSpyer</span>
+          <span className="fsep">·</span>
+          <DevCredit />
           <span className="fsep">·</span>
           <a href="/privacy">{t('footer_privacy')}</a>
           <span className="fsep">·</span>

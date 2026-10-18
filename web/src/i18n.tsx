@@ -1,5 +1,6 @@
 // Bilingual dictionary: every key carries its EN + AR value side by side (prevents drift).
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { CREDIT } from './credit';
 
 export type Lang = 'ar' | 'en';
 
@@ -67,7 +68,7 @@ export const DICT: Record<string, Pair> = {
   how_1: { en: 'Pick a competitor, hashtag or niche', ar: 'اختر منافس أو هاشتاج أو نيتش' },
   how_2: { en: 'AdSpyer pulls the winners + AI scores them', ar: 'AdSpyer يجيب الأقوى + يحللها بالـ AI' },
   how_3: { en: 'Learn the lessons, remix, outperform', ar: 'خد الدروس، ريمكس، واكسب الحرب' },
-  footer_made: { en: 'Developed by Omar Adel', ar: 'تم التطوير بواسطة عمر عادل' },
+  footer_made: { en: `Developed by ${CREDIT.developer}`, ar: 'تم التطوير بواسطة عمر عادل' },
   footer_privacy: { en: 'Privacy', ar: 'الخصوصية' },
   footer_terms: { en: 'Terms', ar: 'الشروط' },
   footer_rights: { en: 'All rights reserved.', ar: 'كل الحقوق محفوظة.' },
@@ -525,6 +526,8 @@ export const DICT: Record<string, Pair> = {
   agent_ad_inspect: { en: 'Transcript & why it wins', ar: 'التفريغ وليه شغال' },
   agent_ad_details: { en: 'Breakdown', ar: 'التحليل' },
   agent_ad_reading: { en: 'Reading…', ar: 'بقرا…' },
+  agent_ad_frames: { en: 'Show frames', ar: 'اعرض الفريمات' },
+  agent_ad_frames_hide: { en: 'Hide frames', ar: 'اخفي الفريمات' },
   agent_ad_why: { en: 'Why it wins:', ar: 'ليه شغال:' },
   agent_ad_beats: { en: 'Beat sheet to remake it:', ar: 'خطوات إعادة تنفيذه:' },
   agent_ad_prompt: { en: 'Prompt for an AI video generator:', ar: 'برومبت لمولّد فيديو بالـ AI:' },

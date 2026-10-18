@@ -11,7 +11,7 @@ import { jsonError, readSession } from '../auth';
 import { logEvent } from '../audit';
 import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from '../apify';
 import { RawItem, normalizeItems, buildInput } from './spy';
-import { allowedMediaUrl, describeVisual, transcribe, breakdownAd } from '../media';
+import { allowedMediaUrl, transcribe, breakdownAd, describeFrames } from '../media';
 import { runChatAgent, loadMemory, clearMemory, ChatCtx, HistoryTurn } from '../agentChat';
 
 export const agent = new Hono<{ Bindings: Env }>();
@@ -219,7 +219,7 @@ async function liveCompetitorSweep(env: Env, message: string, scoopCapLeft: numb
   const done: string[] = [];
   const stmt = env.DB.prepare(
     `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',datetime('now'))`,
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
   );
   for (const q of queries) {
     if (done.length >= LIVE_QUERIES_CAP) break;
@@ -516,6 +516,7 @@ agent.post('/run', async (c) => {
       userId: user.id,
       lang,
       niche,
+      brand: brand ? `${brand.name} — ${brand.description ?? ''} (${brand.niche ?? ''})`.slice(0, 400) : '',
       scoopLeft: scoopCap - (await dailyUsage(c.env, user.id, 'scoop')),
       workspace: async () =>
         data.listings.length || data.hooks.length
@@ -670,14 +671,14 @@ agent.post('/inspect', async (c) => {
   if ((await dailyUsage(c.env, s.sub, 'inspect')) >= cap) return jsonError('INSPECT_LIMIT', 429);
   const b = (await c.req.json().catch(() => ({}))) as {
     thumbnail?: string; videoUrl?: string; type?: string; lang?: string; platform?: string; organic?: boolean;
-    author?: string; hook?: string; caption?: string; visual?: string; transcript?: string; runningDays?: number; views?: number; likes?: number;
+    frames?: string[]; author?: string; hook?: string; caption?: string; visual?: string; transcript?: string; runningDays?: number; views?: number; likes?: number;
   };
   const lang: 'ar' | 'en' = b.lang === 'ar' ? 'ar' : 'en';
   const type = b.type === 'video' ? 'video' : 'image';
   if (!b.visual && !b.transcript && !allowedMediaUrl(b.thumbnail) && !allowedMediaUrl(b.videoUrl)) return jsonError('BAD_MEDIA', 400);
   await incrUsage(c.env, s.sub, 'inspect');
   const [visualRead, speech] = await Promise.all([
-    b.visual ? Promise.resolve(null) : describeVisual(c.env, b.thumbnail, lang),
+    b.visual ? Promise.resolve(null) : describeFrames(c.env, [b.thumbnail ?? '', ...(Array.isArray(b.frames) ? b.frames.map(String) : [])], lang),
     b.transcript || type !== 'video' ? Promise.resolve(null) : transcribe(c.env, b.videoUrl),
   ]);
   const visual = b.visual || visualRead || undefined;

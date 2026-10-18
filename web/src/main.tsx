@@ -6,10 +6,11 @@ import App from './App';
 import { LangProvider } from './i18n';
 import { AuthProvider } from './auth';
 import { ThemeProvider } from './themeProvider';
+import { CREDIT, guardCredit } from './credit';
 
 /* Developer credit in the browser console — matches the footer tag. */
 console.log(
-  '%cAdSpyer %c— Developed by Omar Adel %c— بتم التطوير بواسطة عمر عادل',
+  `%cAdSpyer %c— Developed by ${CREDIT.developer} · ${CREDIT.company} %c— تم التطوير بواسطة عمر عادل`,
   'font: 700 20px/2 Space Grotesk, Inter, sans-serif; color: #3b5bfd;',
   'font: 13px/2 Inter, sans-serif; color: #5b6478;',
   'font: 13px/2 Inter, sans-serif; color: #0e9d8e; direction: rtl;',
@@ -28,3 +29,5 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </ThemeProvider>
   </React.StrictMode>,
 );
+
+guardCredit();

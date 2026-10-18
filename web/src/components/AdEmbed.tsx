@@ -49,6 +49,9 @@ export default function AdEmbeds({ ads, onPatch }: { ads: FoundAd[]; onPatch?: (
 function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Partial<FoundAd>) => void }) {
   const { t, lang } = useLang();
   const [playing, setPlaying] = useState(false);
+  const [active, setActive] = useState(0);
+  const [startAt, setStartAt] = useState(0);
+  const [framesOpen, setFramesOpen] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [open, setOpen] = useState(Boolean(ad.why));
@@ -56,7 +59,21 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
-  const canPlay = ad.type === 'video' && Boolean(ad.videoUrl) && !videoFailed;
+  // every creative file of the ad/post (carousel cards, extra videos); falls back to the single main one
+  const slides: { type: 'video' | 'image'; url: string; poster?: string }[] = ad.media?.length
+    ? ad.media
+    : [{ type: ad.type, url: ad.type === 'video' ? ad.videoUrl ?? '' : ad.thumbnail, poster: ad.thumbnail }];
+  const cur = slides[Math.min(active, slides.length - 1)];
+  const curPoster = cur.type === 'video' ? cur.poster || ad.thumbnail : cur.url || ad.thumbnail;
+  const canPlay = cur.type === 'video' && Boolean(cur.url) && !videoFailed;
+  const pickSlide = (i: number) => {
+    setActive(i);
+    setPlaying(false);
+    setStartAt(0);
+    setFramesOpen(false);
+    setVideoFailed(false);
+    setImgFailed(false);
+  };
   const inspected = Boolean(ad.why);
 
   const inspect = async () => {
@@ -68,7 +85,7 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
     setErr('');
     try {
       const r = await api.agentInspect({
-        thumbnail: ad.thumbnail, videoUrl: ad.videoUrl, type: ad.type, lang, platform: ad.platform, organic: ad.organic,
+        thumbnail: ad.thumbnail, videoUrl: ad.videoUrl ?? slides.find((x) => x.type === 'video')?.url, frames: slides.map((x) => (x.type === 'image' ? x.url : x.poster ?? '')).filter(Boolean).slice(0, 3), type: ad.type, lang, platform: ad.platform, organic: ad.organic,
         author: ad.author, hook: ad.hook, caption: ad.caption, visual: ad.visual, transcript: ad.transcript,
         runningDays: ad.runningDays, views: ad.views, likes: ad.likes,
       });
@@ -86,11 +103,20 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
     <article className="adcard">
       <div className="adcard-media">
         {playing && canPlay ? (
-          <video src={ad.videoUrl} poster={ad.thumbnail || undefined} controls autoPlay playsInline {...({ referrerpolicy: "no-referrer" } as object)} onError={() => { setVideoFailed(true); setPlaying(false); }} />
+          <video
+            src={cur.url}
+            poster={curPoster || undefined}
+            controls
+            autoPlay
+            playsInline
+            {...({ referrerpolicy: 'no-referrer' } as object)}
+            onLoadedMetadata={(e) => { if (startAt > 0) e.currentTarget.currentTime = startAt; }}
+            onError={() => { setVideoFailed(true); setPlaying(false); }}
+          />
         ) : (
           <>
-            {ad.thumbnail && !imgFailed ? (
-              <img src={ad.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
+            {curPoster && !imgFailed ? (
+              <img src={curPoster} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(true)} />
             ) : (
               <span className="media-fallback"><IconInbox size={22} /></span>
             )}
@@ -105,15 +131,40 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
             ) : null}
           </>
         )}
+        {slides.length > 1 ? <span className="adcard-count">{active + 1}/{slides.length}</span> : null}
         <span className="adcard-num">#{ad.n}</span>
         <span className="adcard-badge"><PlatformTag source={ad.platform} /></span>
         {ad.runningDays !== undefined && ad.runningDays >= 1 ? (
           <span className={`adcard-run${ad.runningDays >= 30 ? ' proven' : ''}`}>{t('agent_ad_running').replace('{d}', String(ad.runningDays))}</span>
         ) : null}
       </div>
+      {slides.length > 1 ? (
+        <div className="adcard-gallery">
+          {slides.map((x, i) => (
+            <button key={i} type="button" className={`adcard-thumb${i === active ? ' on' : ''}`} onClick={() => pickSlide(i)} aria-label={`${i + 1}`}>
+              {(x.type === 'image' ? x.url : x.poster) ? <img src={x.type === 'image' ? x.url : x.poster} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <IconInbox size={14} />}
+              {x.type === 'video' ? <span className="adcard-thumb-play"><IconPlay size={10} /></span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {canPlay ? (
+        <div className="adcard-framebar">
+          <button type="button" className="abtn abtn-sm abtn-ghost" onClick={() => setFramesOpen((v) => !v)}>
+            {framesOpen ? t('agent_ad_frames_hide') : t('agent_ad_frames')}
+          </button>
+          {framesOpen ? <FrameStrip src={cur.url} onPick={(sec) => { setStartAt(sec); setPlaying(true); }} /> : null}
+        </div>
+      ) : null}
       <div className="adcard-body">
         <div className="adcard-author">@{(ad.author || '').replace(/^@+/, '') || '—'}</div>
-        <p className="adcard-text">{ad.hook || ad.caption || '—'}</p>
+        <p className={`adcard-text${open ? ' full' : ''}`}>{ad.caption || ad.hook || '—'}</p>
+        {ad.cta || ad.link ? (
+          <p className="adcard-cta">
+            {ad.cta ? <span className="adcard-cta-btn">{ad.cta}</span> : null}
+            {ad.link ? <a href={ad.link} target="_blank" rel="noreferrer noopener" dir="ltr">{ad.link.replace(/^https?:\/\//, '').slice(0, 40)}</a> : null}
+          </p>
+        ) : null}
         {ad.views || ad.likes || ad.comments ? (
           <div className="creative-metrics">
             {ad.views ? <span className="m"><IconEye size={12} /> {shortNum(ad.views)}</span> : null}
@@ -167,5 +218,41 @@ function AdCard({ ad, onPatch }: { ad: FoundAd; onPatch?: (n: number, patch: Par
         ) : null}
       </div>
     </article>
+  );
+}
+
+/** Real frames of the video, no extraction server needed: each tile is a paused <video> seeked to a moment. */
+function FrameStrip({ src, onPick }: { src: string; onPick: (sec: number) => void }) {
+  const N = 6;
+  const [dur, setDur] = useState(0);
+  return (
+    <div className="adcard-frames">
+      {Array.from({ length: N }, (_, i) => (
+        <button
+          key={i}
+          type="button"
+          className="adcard-frame"
+          disabled={!dur}
+          onClick={() => onPick(Math.max(0, (dur * (i + 0.5)) / N))}
+          aria-label={`${Math.round(((i + 0.5) / N) * 100)}%`}
+        >
+          <video
+            src={src}
+            muted
+            playsInline
+            preload="metadata"
+            {...({ referrerpolicy: 'no-referrer' } as object)}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.duration && Number.isFinite(v.duration)) {
+                setDur(v.duration);
+                v.currentTime = (v.duration * (i + 0.5)) / N;
+              }
+            }}
+          />
+          <span>{dur ? `${((dur * (i + 0.5)) / N).toFixed(1)}s` : '…'}</span>
+        </button>
+      ))}
+    </div>
   );
 }

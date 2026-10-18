@@ -166,3 +166,12 @@ SPEECH: ${a.transcript ?? (a.type === 'video' ? 'not transcribed' : 'static imag
     genPrompt: String(j.genPrompt ?? '').slice(0, 1200),
   };
 }
+
+/** Reads up to 3 distinct frames/images of one creative (carousel cards, previews) with vision. */
+export async function describeFrames(env: Env, urls: string[], lang: 'ar' | 'en'): Promise<string | null> {
+  const uniq = [...new Set(urls.filter(Boolean))].filter((u) => allowedMediaUrl(u)).slice(0, 3);
+  if (!uniq.length) return null;
+  const out = await Promise.all(uniq.map((u) => describeVisual(env, u, lang)));
+  const parts = out.map((d, i) => (d ? (uniq.length > 1 ? `[${i + 1}] ${d}` : d) : '')).filter(Boolean);
+  return parts.length ? parts.join('\n') : null;
+}

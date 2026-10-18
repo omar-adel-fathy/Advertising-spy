@@ -402,7 +402,6 @@ html[lang='ar'] .section-title { font-family: var(--font-ar); }
 .footer-inner { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; color: var(--text-dim); font-size: 13.5px; }
 .footer a:hover { color: var(--teal); }
 .made-by { font-weight: 700; color: var(--text); }
-.made-by span { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* ---------- auth ---------- */
 .auth-wrap { min-height: 100vh; display: grid; place-items: center; padding: 40px 0 70px; }

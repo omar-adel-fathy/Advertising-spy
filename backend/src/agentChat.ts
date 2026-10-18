@@ -8,7 +8,7 @@ import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from './a
 import { RawItem, normalizeItems, buildInput, focusOnBrand } from './routes/spy';
 import { incrUsage } from './db';
 import { webSearch, readPage } from './web';
-import { transcribe, describeVisual } from './media';
+import { transcribe, describeVisual, describeFrames, breakdownAd } from './media';
 
 /** One real creative the agent pulled — rendered inline in the chat (paid ad or organic post). */
 export interface FoundAd {
@@ -29,6 +29,11 @@ export interface FoundAd {
   url: string;
   publishedAt: string;
   runningDays?: number;
+  /** every creative file (carousel cards, extra videos/images) */
+  media?: { type: 'video' | 'image'; url: string; poster?: string }[];
+  avatar?: string;
+  link?: string;
+  cta?: string;
   /** filled when the agent inspected the creative (frame read + speech-to-text) */
   visual?: string;
   transcript?: string;
@@ -51,6 +56,8 @@ export interface ChatCtx {
   searchError?: string;
   webCalls?: number;
   inspected?: number;
+  /** one-line brand context for creative breakdowns */
+  brand?: string;
   /** live progress for the UI (what the agent is doing right now) */
   emit?: (e: StepEvent) => void;
   /** pushes freshly found creatives to the UI while the agent keeps working */
@@ -162,7 +169,7 @@ export async function searchAds(ctx: ChatCtx, queryRaw: string, platformRaw?: st
   try {
     const stmt = ctx.env.DB.prepare(
       `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',datetime('now'))`,
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'approved',datetime('now'))`,
     );
     await ctx.env.DB.batch(
       items.map((it) =>
@@ -197,7 +204,11 @@ export async function searchAds(ctx: ChatCtx, queryRaw: string, platformRaw?: st
       comments: it.metrics.comments,
       url: it.url,
       publishedAt: it.publishedAt,
-      ...(platform === 'meta' && age >= 0 ? { runningDays: age } : {}),
+      ...((it.runningDays ?? (platform === 'meta' && age >= 0 ? age : undefined)) !== undefined ? { runningDays: it.runningDays ?? age } : {}),
+      ...(it.media?.length ? { media: it.media.slice(0, 10) } : {}),
+      ...(it.avatar ? { avatar: it.avatar } : {}),
+      ...(it.link ? { link: it.link } : {}),
+      ...(it.cta ? { cta: it.cta } : {}),
     };
     ctx.found.push(ad);
     fresh.push(ad);
@@ -246,13 +257,16 @@ async function inspectAd(ctx: ChatCtx, nRaw: unknown): Promise<string> {
   if (ad.visual || ad.transcript) return `ALREADY_INSPECTED #${n}\nFRAME: ${ad.visual ?? '—'}\nSPEECH: ${ad.transcript ?? '—'}`;
   ctx.inspected = (ctx.inspected ?? 0) + 1;
   if (ctx.inspected > MAX_INSPECT) return 'ERROR INSPECT_LIMIT — enough inspections this turn, answer with what you have.';
+  const frames = [ad.thumbnail, ...(ad.media ?? []).map((m) => (m.type === 'image' ? m.url : m.poster ?? ''))].filter(Boolean);
   const [visual, speech] = await Promise.all([
-    describeVisual(ctx.env, ad.thumbnail, ctx.lang),
-    ad.type === 'video' ? transcribe(ctx.env, ad.videoUrl) : Promise.resolve(null),
+    describeFrames(ctx.env, frames, ctx.lang),
+    ad.type === 'video' ? transcribe(ctx.env, ad.videoUrl ?? ad.media?.find((m) => m.type === 'video')?.url) : Promise.resolve(null),
   ]);
   if (visual) ad.visual = visual;
   if (speech?.text) ad.transcript = speech.text.slice(0, 1200);
   if (!visual && !speech) return `ERROR NOT_INSPECTABLE — #${n} has no readable frame or audio (CDN blocked it). Judge it by its copy only.`;
+  const br = await breakdownAd(ctx.env, { ...ad, runningDays: ad.runningDays }, ctx.brand ?? '', ctx.lang);
+  if (br) Object.assign(ad, br);
   ctx.emitAds?.([ad]);
   return `INSPECTED #${n} (${ad.author || '?'})\nFRAME (what is visible): ${visual ?? 'not readable'}\nSPEECH (transcript): ${speech?.text.slice(0, 1500) ?? (ad.type === 'video' ? 'no audio could be transcribed' : 'static image — no speech')}`;
 }

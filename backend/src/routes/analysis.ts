@@ -305,23 +305,35 @@ analysis.post('/script', async (c) => {
     return c.json({ result: JSON.parse(hit) as AnalysisResult, cached: true, remainingToday: Math.max(0, cap - used - 1) });
   }
 
+  // Hard wall-clock budget: the old chain (frame read → model fallbacks × keys, 40-45s
+  // each) could run for many minutes and leave the user staring at "analyzing…".
+  // Every stage is now raced against the budget; past it we answer honestly with the
+  // heuristic instead of hanging.
+  const started = Date.now();
+  const BUDGET_MS = 70_000;
+  const left = () => Math.max(0, BUDGET_MS - (Date.now() - started));
+
   // Look at the real creative: transcribe the audio and read the frame (both cached, best-effort)
   let transcript: string | undefined;
   let visual: string | undefined;
   if (body.item) {
     const [tr, vis] = await Promise.all([
-      body.item.type === 'image' ? Promise.resolve(null) : transcribe(c.env, body.item.videoUrl),
-      describeVisual(c.env, body.item.thumbnail, lang),
+      body.item.type === 'image' ? Promise.resolve(null) : withDeadline(transcribe(c.env, body.item.videoUrl), 25_000, null),
+      withDeadline(describeVisual(c.env, body.item.thumbnail, lang), 22_000, null),
     ]);
     transcript = tr?.text;
     visual = vis ?? undefined;
     body.item = { ...body.item, transcript, visual };
   }
 
-  const run = await nimGenerate(c.env, [
-    { role: 'system', content: systemPrompt(lang) },
-    { role: 'user', content: body.item ? userPromptItem(body.item, lang) : userPromptScript(text, lang) },
-  ], { maxTokens: 3000, temperature: 0.25 });
+  const run = await withDeadline(
+    nimGenerate(c.env, [
+      { role: 'system', content: systemPrompt(lang) },
+      { role: 'user', content: body.item ? userPromptItem(body.item, lang) : userPromptScript(text, lang) },
+    ], { maxTokens: 2200, temperature: 0.25, timeoutMs: Math.min(40_000, Math.max(15_000, left())) }),
+    Math.max(15_000, left()),
+    { text: null, judgedBy: 'none' as const, error: 'AI_TIMEOUT' },
+  );
 
   const parsed = run.text ? extractJson<AnalysisResult>(run.text) : null;
   console.log(`analysis: run.judgedBy=${run.judgedBy} run.error=${run.error ?? '-'} parsed=${parsed ? 'yes' : 'no'} head=${(run.text ?? '').slice(0, 240)}`);
@@ -419,6 +431,17 @@ function scoreGrade(score: number): AnalysisResult['grade'] {
 function clampInt(n: number, lo: number, hi: number): number {
   const i = Math.round(Number(n) || 0);
   return Math.max(lo, Math.min(hi, i));
+}
+
+/** Resolves to `fallback` if `p` hasn't settled within `ms` (or rejects). */
+function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      () => { clearTimeout(timer); resolve(fallback); },
+    );
+  });
 }
 
 function h01(s: string): string {

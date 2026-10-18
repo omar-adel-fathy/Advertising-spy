@@ -17,6 +17,34 @@ export interface MediaItem {
   publishedAt: string;
   /** decision state from the moderation pipeline — 'pending' = user-scrubbed, in review */
   status?: string;
+  /** every creative file in the ad/post (carousel cards, extra videos) */
+  media?: { type: 'video' | 'image'; url: string; poster?: string }[];
+  avatar?: string;
+  link?: string;
+  cta?: string;
+  runningDays?: number;
+  active?: boolean;
+  platforms?: string[];
+  organic?: boolean;
+}
+
+/** One Meta advertiser page — step 1 of the Ad Library flow (search → pick the page). */
+export interface Advertiser {
+  pageId: string;
+  name: string;
+  avatar: string;
+  category: string;
+  likes: number;
+  verified: boolean;
+  alias: string;
+  igUsername: string;
+  igFollowers: number;
+  profileUrl: string;
+}
+
+/** Same-origin proxy URL for a platform CDN creative (inline view, or `download` as a file). */
+export function mediaProxy(url: string, download?: string): string {
+  return `/api/spy/media?url=${encodeURIComponent(url)}${download ? `&dl=1&name=${encodeURIComponent(download)}` : ''}`;
 }
 
 export interface AgentHook {
@@ -121,6 +149,8 @@ export interface SavedHook {
   source: string;
   author: string;
   savedAt: string;
+  /** the full creative, so a saved ad stays viewable (older saves carry text only) */
+  item?: MediaItem;
 }
 
 export interface Brand {
@@ -188,6 +218,10 @@ export interface FoundAd {
   url: string;
   publishedAt: string;
   runningDays?: number;
+  media?: { type: 'video' | 'image'; url: string; poster?: string }[];
+  avatar?: string;
+  link?: string;
+  cta?: string;
   visual?: string;
   transcript?: string;
   why?: string;
@@ -278,7 +312,7 @@ export const api = {
   agentChatSave: (id: string, title: string, turns: unknown[]) =>
     req<{ ok: true }>(`/agent/chats/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ title, turns }) }),
   agentChatDelete: (id: string) => req<{ ok: true }>(`/agent/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  agentInspect: (b: Partial<FoundAd> & { type: string; lang: string }) =>
+  agentInspect: (b: Partial<FoundAd> & { type: string; lang: string; frames?: string[] }) =>
     req<{ visual?: string; transcript?: string; why?: string; beats?: string[]; genPrompt?: string }>('/agent/inspect', { method: 'POST', body: JSON.stringify(b) }),
   agentMemory: () => req<{ notes: string[] }>('/agent/memory'),
   agentMemoryClear: () => req<{ ok: true }>('/agent/memory', { method: 'DELETE' }),
@@ -290,8 +324,12 @@ export const api = {
     req<{ user: { id: string } }>('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => req<{ ok: true }>('/auth/logout', { method: 'POST' }),
 
-  spyLookup: (platform: string, q: string) =>
-    req<{ items: MediaItem[]; cached: boolean; remainingToday: number }>(`/spy/lookup?platform=${encodeURIComponent(platform)}&q=${encodeURIComponent(q)}`),
+  spyLookup: (platform: string, q: string, opts?: { pageId?: string; country?: string }) =>
+    req<{ items: MediaItem[]; cached: boolean; remainingToday: number }>(
+      `/spy/lookup?platform=${encodeURIComponent(platform)}&q=${encodeURIComponent(q)}${opts?.pageId ? `&pageId=${encodeURIComponent(opts.pageId)}` : ''}${opts?.country ? `&country=${encodeURIComponent(opts.country)}` : ''}`,
+    ),
+  spyAdvertisers: (q: string, country?: string) =>
+    req<{ items: Advertiser[]; country: string }>(`/spy/advertisers?q=${encodeURIComponent(q)}${country ? `&country=${encodeURIComponent(country)}` : ''}`),
   spyProfiles: (q: string, platform?: string) =>
     req<{ hits: { platform: string; handle: string; url: string }[]; platform: string }>(
       `/spy/profiles?q=${encodeURIComponent(q)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}`,
@@ -301,6 +339,8 @@ export const api = {
     req<{ result: AnalysisResult; judgedBy: string; cached: boolean; remainingToday: number; aiError?: string }>('/analysis/script', {
       method: 'POST',
       body: JSON.stringify(body),
+      // the server answers within ~70s by design; never leave the button spinning forever
+      signal: AbortSignal.timeout(100_000),
     }),
 
   remix: (body: { text: string; brand?: string; lang: string; tone?: string }) =>
