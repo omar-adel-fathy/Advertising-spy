@@ -28,8 +28,10 @@ export function LogoMark({ size = 34 }: { size?: number }): React.ReactElement {
         d="M4 20c5-9.5 11.2-14 16-14s11 4.5 16 14c-5 9.5-11.2 14-16 14S9 29.5 4 20Z"
         fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round"
       />
-      <circle cx="20" cy="20" r="5.2" fill="currentColor" />
-      <circle cx="22.2" cy="17.8" r="1.6" fill="var(--bg)" />
+      <g className="logo-pupil">
+        <circle cx="20" cy="20" r="5.2" fill="currentColor" />
+        <circle cx="22.2" cy="17.8" r="1.6" fill="var(--bg)" />
+      </g>
     </svg>
   );
 }

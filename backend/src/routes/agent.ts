@@ -11,6 +11,8 @@ import { jsonError, readSession } from '../auth';
 import { logEvent } from '../audit';
 import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from '../apify';
 import { RawItem, normalizeItems, buildInput } from './spy';
+import { allowedMediaUrl, describeVisual, transcribe, breakdownAd } from '../media';
+import { runChatAgent, loadMemory, clearMemory, ChatCtx, HistoryTurn } from '../agentChat';
 
 export const agent = new Hono<{ Bindings: Env }>();
 
@@ -179,7 +181,29 @@ export function researchQueries(message: string): string[] {
   // explicitly quoted brand ("Saywork")
   const quoted = text.match(/[«"“]([^«»"”]{2,60})[»"”]/);
   if (quoted) push(quoted[1]);
+  // direct questions: "what is SN2 brand?", "tell me about Gymshark", "analyze Nike ads"
+  const ask = text.match(/\b(?:what(?:'s| is)|who is|tell me about|about|analy[sz]e|research|spy on|look up|ads? (?:of|for|from))\s+(?:the\s+)?([A-Za-z0-9][\w .&'-]{1,60})/i);
+  if (ask) {
+    const frag = ask[1].split(/\s+(?:brand|company|and|that|which|so|i|we|is|ads?|products?|doing|selling)\b/i)[0].trim();
+    push(frag.split(/\s+/).slice(0, 3).join(' '));
+  }
+  // bare brand token in a short message (any language): "ايه هو براند SN2؟"
+  if (!out.length && message.trim().split(/\s+/).length <= 8) {
+    const bare = text.match(/\b[A-Za-z]*[0-9A-Z][A-Za-z0-9&.-]{1,30}\b/);
+    if (bare && !QUESTION_WORDS.has(bare[0].toLowerCase())) push(bare[0]);
+  }
   return out.slice(0, 2);
+}
+
+const QUESTION_WORDS = new Set(['what', 'who', 'how', 'why', 'when', 'where', 'tell', 'can', 'could', 'please', 'hi', 'hello', 'write']);
+
+/** The user's OWN company name — only an explicit "called/named X" counts (never a competitor lookup). */
+export function ownBrandName(message: string): string | null {
+  const text = message.replace(/[^\x09\x0a\x20-\x7e]/g, ' ');
+  const called = text.match(/\b(?:my (?:company|brand|business|startup) is|called|named)\s+([A-Za-z][\w .&'-]{1,60})/i);
+  if (!called) return null;
+  const frag = called[1].split(/\s+(?:and|that|which|inspire|like|so|i|we)\b/i)[0].trim().split(/\s+/).slice(0, 3).join(' ');
+  return frag.length >= 3 && !GENERIC_WORDS.has(frag.toLowerCase()) ? frag : null;
 }
 
 const LIVE_ITEMS_CAP = 10;
@@ -398,12 +422,21 @@ agent.post('/run', async (c) => {
     mode?: 'chat' | 'report';
     competitors?: string[];
     attachments?: { name: string; text: string; images?: string[] }[];
+    history?: { role?: string; text?: string }[];
+    stream?: boolean;
     lang?: string;
   };
   const message = (body.message ?? '').slice(0, 4000).trim();
   if (!message) return jsonError('MISSING_QUERY', 400);
   const lang: 'ar' | 'en' = body.lang === 'ar' || body.lang === 'en' ? body.lang : 'en';
-  const mode = body.mode === 'chat' ? 'chat' : 'report';
+  // A full plan only when the user actually asks for one — questions ("what is X
+  // brand?") always get a conversational, tool-using answer.
+  const wantsPlan = /\b(plan|report|strategy|roadmap|calendar)\b|خطة|خطه|تقرير|استراتيجية/i.test(message);
+  const mode = body.mode === 'report' && wantsPlan ? 'report' : 'chat';
+  const history: HistoryTurn[] = (body.history ?? [])
+    .filter((h) => (h.role === 'user' || h.role === 'assistant') && typeof h.text === 'string' && h.text.trim())
+    .slice(-10)
+    .map((h) => ({ role: h.role as 'user' | 'assistant', text: String(h.text).slice(0, 1500) }));
   const competitors = (body.competitors ?? []).map((x) => String(x).slice(0, 60)).filter(Boolean).slice(0, 8);
   const attachText = (body.attachments ?? [])
     .slice(0, 3)
@@ -436,7 +469,7 @@ agent.post('/run', async (c) => {
   // Skipped entirely when the stored pool already covers the request (cost).
   let live: LiveOutcome = { pulled: 0, queries: [] };
   const queries = researchQueries(message);
-  if (queries.length && data.listings.length < 12) {
+  if (mode === 'report' && queries.length && data.listings.length < 12) {
     await logEvent(c.env, user.id, 'agent.live', `${queries.join('|')}:${data.listings.length}`);
     const scoopCap = parseInt(c.env.DAILY_SCOOPS ?? '10', 10);
     const scoopLeft = scoopCap - (await dailyUsage(c.env, user.id, 'scoop'));
@@ -450,7 +483,7 @@ agent.post('/run', async (c) => {
   // kits and reports then use the business name instead of the personal name.
   // Only fills an unseeded brand (empty or identical to the account name);
   // never overwrites a deliberately set brand.
-  const seedName = queries[0];
+  const seedName = ownBrandName(message) ?? undefined;
   if (seedName && (!brand || !brand.name?.trim() || brand.name.trim().toLowerCase() === (user.name ?? '').trim().toLowerCase())) {
     const seeded: BrandLite = { ...(brand ?? { name: '', description: '', niche, tone: '' }), name: seedName };
     await c.env.DB
@@ -477,35 +510,57 @@ agent.post('/run', async (c) => {
       : base;
 
   if (mode === 'chat') {
-    const run = await nimGenerate(
-      c.env,
-      [
-        { role: 'system', content: agentSystem(lang) },
-        { role: 'user', content: userBlock(`BRAND: ${brandBlock}\nCOMPETITORS: ${providedCompetitors}\nMESSAGE: ${message}${attachText ? `\nFILES:\n${attachText.slice(0, 6000)}` : ''}`) },
-      ],
-      { maxTokens: 1600, temperature: 0.6 },
+    const scoopCap = parseInt(c.env.DAILY_SCOOPS ?? '10', 10);
+    const ctx: ChatCtx = {
+      env: c.env,
+      userId: user.id,
+      lang,
+      niche,
+      scoopLeft: scoopCap - (await dailyUsage(c.env, user.id, 'scoop')),
+      workspace: async () =>
+        data.listings.length || data.hooks.length
+          ? `${data.listings.length} stored ads:
+${realBlock || '(none)'}
+
+SAVED HOOKS:
+${savedBlock || '(none)'}`
+          : 'EMPTY — nothing stored yet.',
+      found: [],
+      searched: [],
+    };
+    const memory = await loadMemory(c.env, user.id);
+    const finish = async () => {
+      const res = await runChatAgent(ctx, { message, history, memory, brandBlock, attachText, queries });
+      await logEvent(c.env, user.id, 'agent.chat', `${res.judgedBy}:${ctx.searched.length} searches${res.aiError ? ':' + res.aiError : ''}`);
+      return {
+        chat: { text: res.text, judgedBy: res.judgedBy },
+        ads: ctx.found.slice(0, 24),
+        aiError: res.aiError,
+        remainingToday: Math.max(0, cap - used - 1),
+        data: scanMeta(data, niche, { pulled: ctx.found.length, queries: ctx.searched, error: ctx.searchError }),
+      };
+    };
+    if (!body.stream) return c.json(await finish());
+
+    // streamed: one JSON event per line — steps while the agent works, then the final payload
+    const enc = new TextEncoder();
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const send = (o: unknown) => writer.write(enc.encode(JSON.stringify(o) + '\n')).catch(() => undefined);
+    ctx.emit = (e) => void send({ t: 'step', ...e });
+    ctx.emitAds = (ads) => void send({ t: 'ads', ads });
+    c.executionCtx.waitUntil(
+      (async () => {
+        try {
+          void send({ t: 'done', ...(await finish()) });
+        } catch (e) {
+          void send({ t: 'error', code: 'AGENT_CRASH', message: e instanceof Error ? e.message.slice(0, 160) : 'error' });
+        } finally {
+          await writer.close().catch(() => undefined);
+        }
+      })(),
     );
-    if (run.text) {
-      const parsed = extractJson<{ summary?: string }>(run.text);
-      const text = ((parsed?.summary ?? '').slice(0, 1200) || firstLine(run.text)).trim();
-      if (text) return c.json({ chat: { text, judgedBy: 'nvidia_ai' }, remainingToday: Math.max(0, cap - used - 1), data: scanMeta(data, niche, live) });
-    }
-    // honest local fallback — only what the user's own data supports
-    return c.json({
-      chat: {
-        judgedBy: 'heuristic',
-        text:
-          lang === 'ar'
-            ? data.listings.length || data.hooks.length
-              ? `في مكتبتك الآن ${data.listings.length} إعلان حقيقي مُجمع${data.nicheMatched && niche ? ` في «${niche}»` : ' (مفيش تطابق تام لنيتشك — بشرح من كل المخزون)'}${data.hooks.length ? ` و${data.hooks.length} هوك محفوظ` : ''}. اكتب «اعمل خطة إعلانية» وأطلعلك تقرير كامل من نفس البيانات.`
-              : `مساحتك مفيهاش داتا مجمّعة بعد. من صفحة Spy اجمع إعلانات المنافسين، واحفظ أقوى الهوكات في Saved — وساعتها أطلعلك خطة كاملة على أرقام حقيقية.`
-            : data.listings.length || data.hooks.length
-              ? `Your workspace holds ${data.listings.length} real gathered creatives${data.nicheMatched && niche ? ` in “${niche}”` : ' (no exact match for your niche — reading the whole pool)'}${data.hooks.length ? ` and ${data.hooks.length} saved hooks` : ''}. Ask for “write my ad plan” and I will produce the full report from the same data.`
-              : `Your workspace holds no gathered data yet. Gather competitor creatives from the Spy page and save the strongest hooks in Saved — then I will produce the full plan on real numbers.`,
-      },
-      remainingToday: Math.max(0, cap - used - 1),
-      data: scanMeta(data, niche, live),
-    });
+    return new Response(readable, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' } });
   }
 
   // report mode — LLM first, deterministic local engine as the fallback
@@ -605,3 +660,129 @@ function sanitizeReport(r: AgentReport, provided: string[]): AgentReport {
       : undefined,
   };
 }
+
+// One-click creative breakdown: frame (vision) + speech transcript + why it wins +
+// remake beat sheet + an AI-video-generator prompt. Media reads are cached per URL.
+agent.post('/inspect', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  const cap = parseInt(c.env.DAILY_INSPECT ?? '25', 10);
+  if ((await dailyUsage(c.env, s.sub, 'inspect')) >= cap) return jsonError('INSPECT_LIMIT', 429);
+  const b = (await c.req.json().catch(() => ({}))) as {
+    thumbnail?: string; videoUrl?: string; type?: string; lang?: string; platform?: string; organic?: boolean;
+    author?: string; hook?: string; caption?: string; visual?: string; transcript?: string; runningDays?: number; views?: number; likes?: number;
+  };
+  const lang: 'ar' | 'en' = b.lang === 'ar' ? 'ar' : 'en';
+  const type = b.type === 'video' ? 'video' : 'image';
+  if (!b.visual && !b.transcript && !allowedMediaUrl(b.thumbnail) && !allowedMediaUrl(b.videoUrl)) return jsonError('BAD_MEDIA', 400);
+  await incrUsage(c.env, s.sub, 'inspect');
+  const [visualRead, speech] = await Promise.all([
+    b.visual ? Promise.resolve(null) : describeVisual(c.env, b.thumbnail, lang),
+    b.transcript || type !== 'video' ? Promise.resolve(null) : transcribe(c.env, b.videoUrl),
+  ]);
+  const visual = b.visual || visualRead || undefined;
+  const transcript = (b.transcript || speech?.text || '').slice(0, 1200) || undefined;
+  if (!visual && !transcript) return jsonError('NOT_INSPECTABLE', 422);
+  const brandRow = await c.env.DB.prepare('SELECT payload FROM brands WHERE user_id = ?1').bind(s.sub).first<{ payload: string }>();
+  let brand = '';
+  try {
+    const bp = brandRow?.payload ? (JSON.parse(brandRow.payload) as BrandLite) : null;
+    brand = bp ? `${bp.name} — ${bp.description ?? ''} (${bp.niche ?? ''}, tone: ${bp.tone ?? ''})`.slice(0, 400) : '';
+  } catch {
+    /* no brand context */
+  }
+  const memory = (await loadMemory(c.env, s.sub)).slice(-8).join('; ');
+  const br = await breakdownAd(
+    c.env,
+    {
+      platform: String(b.platform ?? ''), organic: Boolean(b.organic), type, author: String(b.author ?? ''),
+      hook: String(b.hook ?? ''), caption: String(b.caption ?? ''), visual, transcript,
+      runningDays: b.runningDays, views: b.views, likes: b.likes,
+    },
+    `${brand}${memory ? ` | notes: ${memory}` : ''}`,
+    lang,
+  );
+  return c.json({ visual, transcript, ...(br ?? {}) });
+});
+
+// ------------------------------------------------------------- chat history
+// The client owns the transcript and saves it after every completed turn.
+
+const CHAT_MAX_BYTES = 900_000;
+const CHAT_KEEP = 60;
+
+agent.get('/chats', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  try {
+    const { results } = await c.env.DB.prepare('SELECT id, title, updated_at FROM agent_chats WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT ?2')
+      .bind(s.sub, CHAT_KEEP)
+      .all<{ id: string; title: string; updated_at: string }>();
+    return c.json({ chats: results ?? [] });
+  } catch {
+    return c.json({ chats: [] });
+  }
+});
+
+agent.get('/chats/:id', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  const row = await c.env.DB.prepare('SELECT id, title, messages FROM agent_chats WHERE id = ?1 AND user_id = ?2')
+    .bind(c.req.param('id'), s.sub)
+    .first<{ id: string; title: string; messages: string }>();
+  if (!row) return jsonError('NOT_FOUND', 404);
+  let turns: unknown = [];
+  try {
+    turns = JSON.parse(row.messages);
+  } catch {
+    /* corrupt row → empty thread */
+  }
+  return c.json({ id: row.id, title: row.title, turns });
+});
+
+agent.put('/chats/:id', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  const id = c.req.param('id');
+  if (!/^[A-Za-z0-9_-]{6,40}$/.test(id)) return jsonError('BAD_ID', 400);
+  const body = (await c.req.json().catch(() => ({}))) as { title?: string; turns?: unknown[] };
+  if (!Array.isArray(body.turns) || !body.turns.length) return jsonError('MISSING_TURNS', 400);
+  const messages = JSON.stringify(body.turns.slice(-80));
+  if (messages.length > CHAT_MAX_BYTES) return jsonError('CHAT_TOO_BIG', 413);
+  const title = String(body.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Chat';
+  // the id is client-generated: refuse to overwrite somebody else's chat
+  const owner = await c.env.DB.prepare('SELECT user_id FROM agent_chats WHERE id = ?1').bind(id).first<{ user_id: string }>();
+  if (owner && owner.user_id !== s.sub) return jsonError('FORBIDDEN', 403);
+  await c.env.DB
+    .prepare(`INSERT INTO agent_chats (id, user_id, title, messages) VALUES (?1, ?2, ?3, ?4)
+              ON CONFLICT(id) DO UPDATE SET title = ?3, messages = ?4, updated_at = datetime('now')`)
+    .bind(id, s.sub, title, messages)
+    .run();
+  // keep only the newest chats per user
+  await c.env.DB
+    .prepare('DELETE FROM agent_chats WHERE user_id = ?1 AND id NOT IN (SELECT id FROM agent_chats WHERE user_id = ?1 ORDER BY updated_at DESC LIMIT ?2)')
+    .bind(s.sub, CHAT_KEEP)
+    .run();
+  return c.json({ ok: true });
+});
+
+agent.delete('/chats/:id', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  await c.env.DB.prepare('DELETE FROM agent_chats WHERE id = ?1 AND user_id = ?2').bind(c.req.param('id'), s.sub).run();
+  return c.json({ ok: true });
+});
+
+// durable memory the agent has built about this user (read / wipe)
+agent.get('/memory', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  return c.json({ notes: await loadMemory(c.env, s.sub) });
+});
+
+agent.delete('/memory', async (c) => {
+  const s = await readSession(c.req.raw, c.env);
+  if (!s) return jsonError('UNAUTHORIZED', 401);
+  await clearMemory(c.env, s.sub);
+  return c.json({ ok: true });
+});

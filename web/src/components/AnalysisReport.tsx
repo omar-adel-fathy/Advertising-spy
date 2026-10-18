@@ -187,6 +187,23 @@ export default function AnalysisReport({
         ) : null}
       </div>
 
+      {result.transcript || result.visual ? (
+        <div className="card-soft" style={{ display: 'grid', gap: 10 }}>
+          {result.transcript ? (
+            <div>
+              <h4 style={{ margin: '0 0 6px', fontSize: 14 }}>{t('analysis_transcript')}</h4>
+              <p style={{ margin: 0, lineHeight: 1.75, fontSize: 13.5, whiteSpace: 'pre-wrap' }}>{result.transcript}</p>
+            </div>
+          ) : null}
+          {result.visual ? (
+            <div>
+              <h4 style={{ margin: '0 0 6px', fontSize: 14 }}>{t('analysis_visual')}</h4>
+              <p style={{ margin: 0, lineHeight: 1.75, fontSize: 13.5 }}>{result.visual}</p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="reco-box">{result.recommendation}</div>
 
       {result.rewriteHook ? (

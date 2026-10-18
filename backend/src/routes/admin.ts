@@ -7,6 +7,7 @@ import { logEvent, recentAudit } from '../audit';
 import { poolStatus, getKeys, saveKeys, resetPoolState, plausibleKey, maskKey, MAX_POOL_KEYS } from '../apify';
 import { nimStatus } from '../nvidia';
 import { ListingRow } from './ads';
+import { registerAnalytics } from './adminAnalytics';
 
 export const admin = new Hono<{ Bindings: Env }>();
 
@@ -179,3 +180,5 @@ admin.get('/users', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT id, email, name, provider, locale, consent_at, created_at FROM users ORDER BY created_at DESC LIMIT 100').all();
   return c.json({ items: results ?? [] });
 });
+
+registerAnalytics(admin);

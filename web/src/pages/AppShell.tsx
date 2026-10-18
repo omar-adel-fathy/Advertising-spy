@@ -6,7 +6,7 @@
 // The Agent is the app's home: `/app` renders every section STARTS here.
 // Theme + language toggles live at the TOP (sidebar header on desktop, top
 // bar on mobile); the account button shows the first name only.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
@@ -24,6 +24,32 @@ import Ads from './sections/Ads';
 import ScriptLab from './sections/Script';
 import Saved from './sections/Saved';
 import BrandPage from './sections/Brand';
+
+/** Nav with ONE highlight pill that glides to the active item (no per-item flash). */
+function SlidingNav({ label, path, children }: { label: string; path: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const [pill, setPill] = useState<{ y: number; h: number; ready: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = ref.current?.querySelector<HTMLElement>('.app-nav-item.active');
+      if (!el) return setPill(null);
+      setPill((p) => ({ y: el.offsetTop, h: el.offsetHeight, ready: p?.ready ?? false }));
+    };
+    place();
+    const raf = requestAnimationFrame(() => setPill((p) => (p ? { ...p, ready: true } : p)));
+    window.addEventListener('resize', place);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', place);
+    };
+  }, [path]);
+  return (
+    <nav ref={ref} className="app-nav-slide" aria-label={label}>
+      {pill ? <span className={`app-nav-pill${pill.ready ? ' ready' : ''}`} style={{ transform: `translateY(${pill.y}px)`, height: pill.h }} aria-hidden="true" /> : null}
+      {children}
+    </nav>
+  );
+}
 
 type NavKey = 'nav_agent' | 'nav_spy' | 'nav_ads' | 'nav_script' | 'nav_saved' | 'nav_brand';
 type NavItem = { path: string; labelKey: NavKey; Icon: typeof IconRadar; end?: boolean };
@@ -163,7 +189,7 @@ export default function AppShell() {
         </NavLink>
         {toggles}
       </div>
-      <nav aria-label={t('app_research')}>
+      <SlidingNav label={t('app_research')} path={location.pathname}>
         <div className="app-nav-list">{navLink(ITEM_AGENT)}</div>
         {GROUPS.map((g) => (
           <React.Fragment key={g.labelKey}>
@@ -171,7 +197,7 @@ export default function AppShell() {
             <div className="app-nav-list">{g.items.map(navLink)}</div>
           </React.Fragment>
         ))}
-      </nav>
+      </SlidingNav>
 
       <div className="app-side-foot">
         <div className="app-account-wrap" ref={accountRef}>
@@ -246,7 +272,7 @@ export default function AppShell() {
           </button>
         </header>
 
-        <main className="app-content">
+        <main className="app-content" key={location.pathname}>
           <Routes>
             <Route index element={<Agent />} />
             <Route path="agent" element={<Agent />} />

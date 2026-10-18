@@ -1,10 +1,12 @@
 // Typed API client for the AdSpyer backend (same-origin /api/*).
+import { trackHeaders } from './tracker';
 export interface MediaItem {
   id: string;
   source: string;
   type: 'video' | 'image';
   contentType: string;
   thumbnail: string;
+  videoUrl?: string;
   title: string;
   author: string;
   caption: string;
@@ -87,6 +89,8 @@ export interface AnalysisResult {
   recommendation: string;
   rewriteHook?: string;
   facts?: Record<string, Fact>;
+  transcript?: string;
+  visual?: string;
   judgedBy: 'nvidia_ai' | 'heuristic';
   sourceNote: string;
 }
@@ -153,7 +157,7 @@ export interface AdminListing {
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...trackHeaders() },
     ...init,
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -166,7 +170,118 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+/** A real creative the agent found — shown inline in the chat (paid ad or organic post). */
+export interface FoundAd {
+  n: number;
+  id: string;
+  platform: string;
+  organic: boolean;
+  type: 'video' | 'image';
+  author: string;
+  hook: string;
+  caption: string;
+  thumbnail: string;
+  videoUrl?: string;
+  views: number;
+  likes: number;
+  comments: number;
+  url: string;
+  publishedAt: string;
+  runningDays?: number;
+  visual?: string;
+  transcript?: string;
+  why?: string;
+  beats?: string[];
+  genPrompt?: string;
+}
+export interface ChatSummary {
+  id: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface AgentStep {
+  id: string;
+  text: string;
+  state: 'run' | 'ok' | 'fail';
+}
+export type AgentRunResult = {
+  chat?: { text: string; judgedBy: string };
+  ads?: FoundAd[];
+  report?: AgentReport;
+  judgedBy?: string;
+  aiError?: string;
+  remainingToday: number;
+  data?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean; livePulled?: number; liveQueries?: string[]; liveError?: string };
+};
+
+/** Streams the agent: live steps (what it is doing) then the final answer. Falls back to plain JSON. */
+async function agentStream(body: Record<string, unknown>, onStep: (s: AgentStep) => void, onAds?: (ads: FoundAd[]) => void): Promise<AgentRunResult> {
+  const res = await fetch('/api/agent/run', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', ...trackHeaders() },
+    body: JSON.stringify({ ...body, stream: true }),
+  });
+  const ctype = res.headers.get('content-type') ?? '';
+  if (!res.ok || !ctype.includes('ndjson') || !res.body) {
+    const data = (await res.json().catch(() => ({}))) as AgentRunResult & { error?: string };
+    if (!res.ok) {
+      const e = new Error(data?.error ?? `HTTP_${res.status}`) as Error & { code?: string };
+      e.code = data?.error ?? `HTTP_${res.status}`;
+      throw e;
+    }
+    return data;
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let final: AgentRunResult | null = null;
+  const handle = (line: string) => {
+    if (!line.trim()) return;
+    let ev: { t: string; code?: string } & Record<string, unknown>;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (ev.t === 'step') onStep(ev as unknown as AgentStep);
+    else if (ev.t === 'ads') onAds?.((ev as unknown as { ads: FoundAd[] }).ads ?? []);
+    else if (ev.t === 'done') final = ev as unknown as AgentRunResult;
+    else if (ev.t === 'error') {
+      const e = new Error(ev.code ?? 'AGENT_CRASH') as Error & { code?: string };
+      e.code = ev.code ?? 'AGENT_CRASH';
+      throw e;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    lines.forEach(handle);
+  }
+  handle(buf);
+  if (!final) {
+    const e = new Error('STREAM_ENDED') as Error & { code?: string };
+    e.code = 'STREAM_ENDED';
+    throw e;
+  }
+  return final;
+}
+
 export const api = {
+  agentRunStream: agentStream,
+  agentChats: () => req<{ chats: ChatSummary[] }>('/agent/chats'),
+  agentChatGet: (id: string) => req<{ id: string; title: string; turns: unknown[] }>(`/agent/chats/${encodeURIComponent(id)}`),
+  agentChatSave: (id: string, title: string, turns: unknown[]) =>
+    req<{ ok: true }>(`/agent/chats/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ title, turns }) }),
+  agentChatDelete: (id: string) => req<{ ok: true }>(`/agent/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  agentInspect: (b: Partial<FoundAd> & { type: string; lang: string }) =>
+    req<{ visual?: string; transcript?: string; why?: string; beats?: string[]; genPrompt?: string }>('/agent/inspect', { method: 'POST', body: JSON.stringify(b) }),
+  agentMemory: () => req<{ notes: string[] }>('/agent/memory'),
+  agentMemoryClear: () => req<{ ok: true }>('/agent/memory', { method: 'DELETE' }),
   me: () => req<Me>('/auth/me'),
   demo: () => req<{ user: { id: string } }>('/auth/demo', { method: 'POST' }),
   register: (body: { email: string; password: string; name?: string; consent: boolean; locale?: string }) =>
@@ -204,6 +319,7 @@ export const api = {
     lang: string;
     competitors?: string[];
     attachments?: { name: string; text: string; images?: string[] }[];
+    history?: { role: 'user' | 'assistant'; text: string }[];
   }) =>
     req<{
       chat?: { text: string; judgedBy: string };
@@ -232,6 +348,7 @@ export const api = {
   harvest: (body: { platform: string; niche: string; query: string }) =>
     req<{ ok: true; harvested: number }>('/ads/harvest', { method: 'POST', body: JSON.stringify(body) }),
 
+  adminGet: <T = any>(path: string) => req<T>(`/admin${path}`),
   adminLogin: (body: { user: string; password: string }) => req<{ ok: true }>('/admin/login', { method: 'POST', body: JSON.stringify(body) }),
   adminLogout: () => req<{ ok: true }>('/admin/logout', { method: 'POST' }),
   adminCheck: () => req<{ admin: boolean }>('/admin/check'),
@@ -244,7 +361,7 @@ export const api = {
       nim: { keys: number; configured: boolean; rpmCount?: number; trippedModels?: string[]; trippedKeys?: number[]; lastAttempt?: { at: string; model: string; status: number | string; ms: number } | null } | null;
     }>('/admin/pool'),
   adminUsers: () => req<{ items: { id: string; email: string; name: string; provider: string; locale: string; consent_at: string | null; created_at: string }[] }>('/admin/users'),
-  adminAudit: () => req<{ items: { id: number; who: string; action: string; detail: string; created_at: string }[] }>('/admin/audit'),
+  adminAudit: () => req<{ items: { at: string; who: string; action: string; detail?: string }[] }>('/admin/audit'),
   apifyKeys: () => req<{ managed: { total: number; budgetUsdPerKey: number; perKey: { masked: string; usedToday: number; runsTotal: number; disabled: boolean; usageUsd: number | null; overBudget: boolean; lastError?: string | null }[] }; envFallback: number }>('/admin/apify/keys'),
   apifyKeysAdd: (keys: string[]) => req<{ ok: true; total: number }>('/admin/apify/keys', { method: 'POST', body: JSON.stringify({ keys }) }),
   apifyKeyRemove: (masked: string) => req<{ ok: true; total: number }>(`/admin/apify/keys/${encodeURIComponent(masked)}`, { method: 'DELETE' }),

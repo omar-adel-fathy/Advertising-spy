@@ -32,7 +32,10 @@ export default function Landing() {
   const [mode, setMode] = useState<Mode>('direct');
   const [q, setQ] = useState('');
 
-  const spyNext = (query: string, m: Mode) => `/app/spy?q=${encodeURIComponent(query)}&mode=${m}&run=1`;
+  // AI → the Agent page starts researching the query; normal → the Spy page with the
+  // query filled in, so the user picks the platform and presses search themselves.
+  const spyNext = (query: string, m: Mode) =>
+    m === 'ai' ? `/app/agent?ask=${encodeURIComponent(query)}` : `/app/spy?q=${encodeURIComponent(query)}`;
 
   const go = (e?: React.FormEvent) => {
     e?.preventDefault();

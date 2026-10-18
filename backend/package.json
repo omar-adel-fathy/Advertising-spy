@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "setup": "node scripts/setup.mjs",
     "deploy": "wrangler deploy",
+    "ship": "node scripts/ship.mjs",
     "db:migrate": "wrangler d1 migrations apply DB",
     "db:migrate:local": "wrangler d1 migrations apply DB --local"
   },

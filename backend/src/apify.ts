@@ -103,7 +103,9 @@ function isLimitStatus(status: number): boolean {
 
 /** Loads pool state keyed by masked key (survives key additions/removals); resets counters on day/month change. */
 async function loadState(env: Env, keys: string[]): Promise<PoolKeyState[]> {
-  const raw = (await env.CACHE.get(POOL_STATE_KEY)) as { day: string; byKey?: Record<string, PoolKeyState> } | null;
+  // KV returns a string unless asked for JSON — without this the state (trips,
+  // cooldowns, lastError) was silently dropped on every request.
+  const raw = await env.CACHE.get<{ day: string; byKey?: Record<string, PoolKeyState> }>(POOL_STATE_KEY, 'json');
   const map = raw?.byKey ?? {};
   const sameDay = raw?.day === dayKey();
   const month = monthNow();
@@ -133,6 +135,12 @@ async function saveState(env: Env, keys: string[], states: PoolKeyState[]): Prom
 export function budgetUsdPerKey(env: Env): number {
   const n = parseFloat(env.APIFY_BUDGET_USD_PER_KEY ?? '4.5');
   return Number.isFinite(n) && n > 0 ? n : 4.5; // $5 free credit minus safety margin
+}
+
+/** Max USD a single actor run may charge (default 0.40 — a $5 free key survives ~12 runs). */
+export function maxRunUsd(env: Env): number {
+  const n = parseFloat((env as unknown as Record<string, string | undefined>).APIFY_MAX_RUN_USD ?? '0.4');
+  return Number.isFinite(n) && n > 0 ? n : 0.4;
 }
 
 /** Reads a key's REAL monthly spend from Apify (cached; null when unreadable — never invented). */
@@ -244,13 +252,16 @@ export async function apifyRun<T = unknown>(
   const usages = await Promise.all(keys.map((k) => keyUsageUsd(env, k)));
 
   // Eligible keys: not tripped/cooled-down AND under the per-key USD budget.
-  const eligible = states
+  const healthy = states
     .map((st, i) => ({ i, usage: usages[i], runsThisMonth: states[i].runsThisMonth }))
-    .filter(
-      ({ i }) =>
-        !(states[i].cooldownUntil > now || (states[i].disabled && states[i].disabledAt > now - 86400000)) &&
-        (usages[i] == null || usages[i] < budget),
-    );
+    .filter(({ i }) => !(states[i].cooldownUntil > now || (states[i].disabled && states[i].disabledAt > now - 86400000)));
+  let eligible = healthy.filter(({ usage }) => usage == null || usage < budget);
+  // Last resort: every healthy key is past the soft budget (default 4.5 of the 5 USD
+  // free credit). Try the least-spent one rather than failing outright — Apify itself
+  // will answer 402 if it is truly empty, and that trips the key for real.
+  if (!eligible.length && healthy.length) {
+    eligible = [[...healthy].sort((a, b) => (a.usage ?? 0) - (b.usage ?? 0))[0]];
+  }
 
   // Cheapest measured key first; ties/unmeasured keys fall back to round-robin by usage.
   const order = [...eligible]
@@ -269,7 +280,8 @@ export async function apifyRun<T = unknown>(
     const st = states[idx];
     attempted += 1;
 
-    const url = `https://api.apify.com/v2/acts/${actorID(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(keys[idx])}&timeout=${opts?.timeoutSec ?? 240}`;
+    // Hard per-run spend/size caps (pay-per-event/result actors): no single run may eat a key's credit.
+    const url = `https://api.apify.com/v2/acts/${actorID(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(keys[idx])}&timeout=${opts?.timeoutSec ?? 240}&maxTotalChargeUsd=${maxRunUsd(env)}&maxItems=40`;
     try {
       let res: Response;
       try {
@@ -291,6 +303,7 @@ export async function apifyRun<T = unknown>(
         st.runsTotal += 1;
         st.runsThisMonth += 1;
         st.disabled = false;
+        await env.CACHE.delete(`apify:usage:${maskKey(keys[idx])}`); // next routing decision re-reads the real spend
         await saveState(env, keys, states);
         try {
           return { ok: true, items: JSON.parse(text) as T, keyUsedIndex: idx };
@@ -300,25 +313,25 @@ export async function apifyRun<T = unknown>(
       }
 
       lastStatus = res.status;
+      const { type: errType, message: errMsg } = parseApifyError(text);
+      const detail = `${res.status}${errType ? ':' + errType : ''}${errMsg ? ' ' + errMsg.slice(0, 120) : ''}`;
+      st.lastError = detail;
+      // Actor-level problems (not rented / paid actor / bad input / missing actor) hit
+      // EVERY key identically — don't trip keys and don't burn the rest of the pool.
+      if (ACTOR_LEVEL_ERRORS.test(errType) || res.status === 404 || res.status === 400) {
+        await saveState(env, keys, states);
+        return { ok: false, items: null, error: 'APIFY_FAILED', lastStatus, keyUsedIndex: idx };
+      }
       if (isLimitStatus(res.status) && res.status !== 429) {
         // auth/payment/entitlement → key out of rotation for the day
         st.disabled = true;
         st.disabledAt = now;
-        st.lastError = `${res.status}`;
         st.cooldownUntil = now + 86400000;
-      } else if (res.status === 429) {
-        // rate limit → healthy key, brief cooldown only (NOT a day-long trip)
-        st.lastError = `http_${res.status}`;
+      } else if (res.status === 429 || res.status >= 500) {
+        // rate limit / transient upstream → healthy key, brief cooldown only
         st.cooldownUntil = now + 10 * 60_000;
-      } else if (res.status >= 500) {
-        // transient upstream problem → short cooldown, the key itself is healthy
-        st.lastError = `http_${res.status}`;
-        st.cooldownUntil = now + 10 * 60_000;
-      } else {
-        // other 4xx (bad input, 408 timeout…) — OUR request is the problem, not
-        // the key: keep the key eligible, try it again with the next candidate.
-        st.lastError = `http_${res.status}`;
       }
+      // other 4xx (408 timeout…) — key stays eligible
       await saveState(env, keys, states);
       if (isLimitStatus(res.status) || res.status >= 500) trippedOrTransient += 1;
     } catch (e) {
@@ -333,6 +346,17 @@ export async function apifyRun<T = unknown>(
     return { ok: false, items: null, error: 'ALL_KEYS_EXHAUSTED', allKeysExhausted: true, lastStatus };
   }
   return { ok: false, items: null, error: 'APIFY_FAILED', lastStatus };
+}
+
+const ACTOR_LEVEL_ERRORS = /actor-is-not-rented|actor-not-found|record-not-found|invalid-input|schema-validation|actor-memory-limit|insufficient-permissions/i;
+
+function parseApifyError(text: string): { type: string; message: string } {
+  try {
+    const e = (JSON.parse(text) as { error?: { type?: string; message?: string } }).error;
+    return { type: e?.type ?? '', message: e?.message ?? '' };
+  } catch {
+    return { type: '', message: text.slice(0, 120) };
+  }
 }
 
 /** Normalizes legacy "apify/actor" names to "apify~actor" which the v2 acts API also accepts. */

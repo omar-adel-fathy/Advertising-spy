@@ -56,7 +56,7 @@ export default function CreativeCard({
       <div className="creative-body">
         <div className="creative-author">
           <PlatformTag source={item.source} />
-          <span className="a-handle">@{item.author || '—'}</span>
+          <span className="a-handle">@{(item.author || '').replace(/^@+/, '') || '—'}</span>
           {item.niche ? <span style={{ color: 'var(--atext-faint)' }}>· {item.niche}</span> : null}
         </div>
         <p className="creative-text">{item.title || item.hook || item.caption || '—'}</p>

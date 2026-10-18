@@ -8,6 +8,7 @@ import Onboarding from './pages/Onboarding';
 import AppShell from './pages/AppShell';
 import Admin from './pages/Admin';
 import Legal from './pages/Legal';
+import { trackPageview, initTracker } from './tracker';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { me, loading } = useAuth();
@@ -17,7 +18,20 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+let trackerStarted = false;
+
 export default function App() {
+  const loc = useLocation();
+  React.useEffect(() => {
+    if (!trackerStarted) {
+      trackerStarted = true;
+      initTracker();
+    }
+  }, []);
+  React.useEffect(() => {
+    // the admin console is the operator's own traffic — don't pollute visitor stats
+    if (!loc.pathname.startsWith('/admin')) trackPageview(loc.pathname);
+  }, [loc.pathname]);
   return (
     <>
       <ToastHost />

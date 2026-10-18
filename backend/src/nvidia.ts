@@ -60,7 +60,7 @@ function minuteKey(): string {
 }
 
 async function loadState(env: Env): Promise<NimState> {
-  const raw = (await env.CACHE.get(STATE_KEY)) as NimState | null;
+  const raw = await env.CACHE.get<NimState>(STATE_KEY, 'json');
   if (raw && raw.day === dayKey() && raw.rpmMinute === minuteKey()) return raw;
   if (raw && raw.day === dayKey()) return { ...raw, rpmMinute: minuteKey(), rpmCount: 0 };
   return { day: dayKey(), trippedKeys: [], trippedModels: [], rpmMinute: minuteKey(), rpmCount: 0 };

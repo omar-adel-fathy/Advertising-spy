@@ -14,6 +14,8 @@ export interface MediaItem {
   type: 'video' | 'image';
   contentType: string;
   thumbnail: string;
+  /** direct media file (when the scraper exposes it) — used for transcription */
+  videoUrl?: string;
   title: string;
   author: string;
   caption: string;
@@ -50,27 +52,36 @@ export function buildInput(env: Env, platform: string, query: string, intent: 'a
   }
   switch (platform) {
     case 'tiktok':
-      // profiles only when the query is an explicit @handle; otherwise Top search
-      // (searchSection '' = Top, which mixes videos and profiles per the schema example)
+      // profiles only when the query is an explicit @handle; otherwise VIDEO search for ads
+      // (/user for account discovery). Small pulls: each result is billed.
       return isHandle
-        ? { profiles: [q], profileScrapeSections: ['videos'], profileSorting: 'latest', resultsPerPage: 12, excludePinnedPosts: false }
-        : { searchQueries: [raw], searchSection: '', resultsPerPage: 12, maxProfilesPerQuery: intent === 'accounts' ? 4 : 2 };
+        ? { profiles: [q], profileScrapeSections: ['videos'], profileSorting: 'latest', resultsPerPage: 10, excludePinnedPosts: false }
+        : intent === 'accounts'
+          ? { searchQueries: [raw], searchSection: '/user', resultsPerPage: 5, maxProfilesPerQuery: 5 }
+          : { searchQueries: [raw], searchSection: '/video', resultsPerPage: 10, maxProfilesPerQuery: 1 };
     case 'instagram': {
-      // directUrls wins over search in the actor, so map query kinds explicitly
-      if (raw.startsWith('#')) return { directUrls: [`https://www.instagram.com/explore/tags/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
-      if (intent === 'accounts') return { search: q, searchType: 'user', searchLimit: 8 };
-      if (isHandle) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
-      if (!raw.includes(' ')) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
-      return { search: q, searchType: 'hashtag', searchLimit: 12, addParentData: true };
+      // EVERY branch carries an explicit resultsLimit: the actor defaults to 200 results per
+      // URL/search, so one hashtag/user search could return ~1,850 posts (≈ the whole $5 free
+      // credit of a key in a single run — this actually happened).
+      if (raw.startsWith('#')) return { directUrls: [`https://www.instagram.com/explore/tags/${q}/`], resultsType: 'posts', resultsLimit: 10, addParentData: false };
+      // account discovery = profile details only, never their posts
+      if (intent === 'accounts') return { search: q, searchType: 'user', searchLimit: 6, resultsType: 'details', resultsLimit: 1 };
+      if (isHandle) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 10, addParentData: false };
+      if (!raw.includes(' ')) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 10, addParentData: false };
+      return { search: q, searchType: 'hashtag', searchLimit: 1, resultsType: 'posts', resultsLimit: 10, addParentData: false };
     }
     case 'youtube':
-      return { query: raw, maxResults: 12, type: 'video' };
+      return { query: raw, maxResults: 10, type: 'video', sortBy: 'popularity' };
     case 'meta':
+      // VERIFIED live (2026-10): startUrls must be {url} objects, and the Ad Library needs the
+      // EXACT-PHRASE search ("Brand Name" quoted) — keyword_unified returns `no_items`.
       return {
         startUrls: [
-          `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&media_type=all&search_type=keyword_unified&q=${encodeURIComponent(raw)}`,
+          {
+            url: `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&media_type=all&search_type=keyword_exact_phrase&q=${encodeURIComponent(`"${raw}"`)}`,
+          },
         ],
-        resultsLimit: 15,
+        resultsLimit: 10,
       };
     default:
       return { searchQueries: [raw], resultsPerPage: 12 };
@@ -123,8 +134,11 @@ export interface RawItem {
   url?: string;
   webUrl?: string;
   webVideoUrl?: string;
-  videoMeta?: { coverUrl?: string; originalCoverUrl?: string };
+  videoMeta?: { coverUrl?: string; originalCoverUrl?: string; downloadAddr?: string };
+  videoUrl?: string;
+  mediaUrls?: string[];
   ownerUsername?: string;
+  username?: string;
   shortCode?: string;
   videoId?: string;
   displayUrl?: string;
@@ -146,7 +160,7 @@ export interface RawItem {
       resizedImageUrl?: string;
       videoPreviewImageUrl?: string;
     }[];
-    images?: { original_image_url?: string; resized_image_url?: string; url?: string }[];
+    images?: { original_image_url?: string; resized_image_url?: string; originalImageUrl?: string; resizedImageUrl?: string; url?: string }[];
     videos?: { videoHdUrl?: string; videoSdUrl?: string; videoPreviewImageUrl?: string }[];
     displayFormat?: string;
   };
@@ -178,8 +192,8 @@ function thumbOf(it: RawItem): string {
   // Meta ad library: snapshot.images[].original_image_url, then video previews
   const snap = it.snapshot;
   if (snap) {
-    const img = snap.images?.find((i) => i.original_image_url ?? i.resized_image_url ?? i.url);
-    if (img) return img.original_image_url ?? img.resized_image_url ?? img.url ?? '';
+    const img = snap.images?.find((i) => i.original_image_url ?? i.resized_image_url ?? i.originalImageUrl ?? i.resizedImageUrl ?? i.url);
+    if (img) return img.original_image_url ?? img.resized_image_url ?? img.originalImageUrl ?? img.resizedImageUrl ?? img.url ?? '';
     const vid = snap.videos?.[0];
     if (vid?.videoPreviewImageUrl) return vid.videoPreviewImageUrl;
     // card/carousel creatives: images and video previews live on the cards
@@ -188,6 +202,12 @@ function thumbOf(it: RawItem): string {
   }
   const nested = (it.authorMeta as unknown as { ytThumbnail?: string }) ?? {};
   return nested.ytThumbnail ?? '';
+}
+
+function videoOf(it: RawItem): string {
+  const v = it.snapshot?.videos?.[0];
+  const cands = [v?.videoSdUrl, v?.videoHdUrl, it.videoUrl, it.videoHdUrl, it.videoMeta?.downloadAddr, it.mediaUrls?.[0]];
+  return cands.find((u) => typeof u === 'string' && /^https:\/\//.test(u) && !/\.(jpe?g|png|webp)(\?|$)/i.test(u)) ?? '';
 }
 
 function extractHookText(it: RawItem): string {
@@ -203,7 +223,7 @@ function extractHandle(it: RawItem): string {
   const username =
     typeof author === 'string' && author.trim() ? author : typeof author === 'object' && author !== null ? (author.username ?? author.handle ?? author.fullName ?? '') : '';
   const viaMeta = it.authorMeta?.uniqueId ?? it.authorMeta?.name ?? '';
-  const viaOwner = it.ownerUsername ?? '';
+  const viaOwner = it.ownerUsername ?? it.username ?? '';
   const viaChannel = it.channelTitle ?? it.channelTitleText ?? '';
   // Meta Ad Library: the page profile URL carries the clean alias ("sephora")
   // while pageName may contain spaces — prefer the alias when present.
@@ -213,6 +233,20 @@ function extractHandle(it: RawItem): string {
   return h.replace(/^@+/, '').trim();
 }
 
+/** Keyword search returns every ad that merely MENTIONS the word. When the query is a
+ * brand name, keep the advertisers whose name matches it (exact/contains) so results are
+ * about that brand — if nothing matches, the query is a topic and everything is kept. */
+export function focusOnBrand<T extends { author: string }>(query: string, items: T[]): T[] {
+  const norm = (x: string) => x.toLowerCase().replace(/^@/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  const q = norm(query);
+  if (q.length < 3) return items;
+  const own = items.filter((it) => {
+    const a = norm(it.author);
+    return a.length > 0 && (a === q || a.includes(q) || (a.length >= 4 && q.includes(a)));
+  });
+  return own.length ? own : items;
+}
+
 /** Normalizes any platform dump into MediaItem[]. Tolerant by design. */
 export function normalizeItems(platform: Platform, items: RawItem[]): MediaItem[] {
   const out: MediaItem[] = [];
@@ -220,7 +254,9 @@ export function normalizeItems(platform: Platform, items: RawItem[]): MediaItem[
     const id = String(
       it.id ?? it.shortCode ?? it.videoId ?? it.adArchiveId ?? it.adArchiveID ?? crypto.randomUUID().slice(0, 12),
     );
+    if ((it as { error?: string }).error) continue; // actor error rows (no_items…)
     const caption = extractHookText(it);
+    if (/\{\{[^}]+\}\}/.test(caption)) continue; // dynamic-creative template ({{product.brand}}) = no real copy
     const thumb = thumbOf(it);
     if (!caption && !thumb) continue;
     const m = {
@@ -248,6 +284,7 @@ export function normalizeItems(platform: Platform, items: RawItem[]): MediaItem[
       type: (platform === 'meta' ? (String(rawType).toLowerCase().includes('video') ? 'video' : 'image') : 'video') as MediaItem['type'],
       contentType: 'sales',
       thumbnail: thumb,
+      videoUrl: videoOf(it) || undefined,
       title: firstStr(it, ['title', 'description', 'name']) || caption.slice(0, 80),
       author: String(author),
       caption,
@@ -320,8 +357,12 @@ spy.get('/lookup', async (c) => {
   }
 
   await incrUsage(c.env, s.sub, 'scoop');
-  const items = normalizeItems(platform, Array.isArray(run.items) ? run.items : (run.items as unknown as { data?: RawItem[] }).data ?? [])
-    .sort((a, b) => b.metrics.views - a.metrics.views)
+  const normalized = normalizeItems(platform, Array.isArray(run.items) ? run.items : (run.items as unknown as { data?: RawItem[] }).data ?? []);
+  const items = (platform === 'meta' ? focusOnBrand(q, normalized) : normalized)
+    .sort((a, b) =>
+      // Ad Library exposes no view counts — longevity (oldest still-active ad first) is the winner signal
+      platform === 'meta' ? Date.parse(a.publishedAt) - Date.parse(b.publishedAt) : b.metrics.views - a.metrics.views,
+    )
     .slice(0, 30);
   await c.env.CACHE.put(cacheKey, JSON.stringify(items), { expirationTtl: apifyCacheTtlSec(c.env, 6) });
   return c.json({ items, cached: false, remainingToday: Math.max(0, cap - used - 1) });

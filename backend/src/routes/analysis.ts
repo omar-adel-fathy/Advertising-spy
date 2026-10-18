@@ -18,6 +18,7 @@ import { extractJson, nimGenerate } from '../nvidia';
 import { dailyUsage, incrUsage } from '../db';
 import { logEvent } from '../audit';
 import { jsonError, readSession } from '../auth';
+import { transcribe, describeVisual } from '../media';
 
 export const analysis = new Hono<{ Bindings: Env }>();
 
@@ -55,6 +56,9 @@ export interface AnalysisResult {
   recommendation: string;
   rewriteHook?: string;
   facts?: Record<string, Fact>;
+  /** what the analysis really looked at */
+  transcript?: string;
+  visual?: string;
   judgedBy: 'nvidia_ai' | 'heuristic';
   sourceNote: string;
 }
@@ -76,6 +80,11 @@ interface MediaCtx {
   author: string;
   publishedAt?: string;
   metrics?: Metrics;
+  type?: string;
+  thumbnail?: string;
+  videoUrl?: string;
+  transcript?: string;
+  visual?: string;
 }
 
 // ---------------------------------------------------------------- prompts
@@ -183,6 +192,7 @@ Caption/script text:
 ---
 ${(ctx.caption || ctx.title || '').slice(0, 4000)}
 ---
+${ctx.transcript ? `SPOKEN WORDS (real speech-to-text transcript of the video — judge the actual script from this):\n---\n${ctx.transcript}\n---\n` : 'SPOKEN WORDS: not available (no audio could be transcribed) — do not claim to know what is said.\n'}${ctx.visual ? `WHAT THE CREATIVE SHOWS (read from the actual frame):\n---\n${ctx.visual}\n---\n` : 'VISUALS: not available — do not describe visuals you were not given.\n'}
 Platform metrics (source=platform API; anything marked unavailable must NOT be invented):
 ${facts}
 
@@ -288,11 +298,24 @@ analysis.post('/script', async (c) => {
   const used = await dailyUsage(c.env, s.sub, 'analysis');
   if (used >= cap) return jsonError('ANALYSIS_LIMIT', 429);
 
-  const key = `analysis:v2:${lang}:${text.length}:${h01(text)}:${body.item?.source ?? ''}`;
+  const key = `analysis:v3:${lang}:${text.length}:${h01(text)}:${body.item?.source ?? ''}:${h01((body.item?.videoUrl ?? '') + (body.item?.thumbnail ?? ''))}`;
   const hit = await c.env.CACHE.get(key);
   if (hit) {
     await incrUsage(c.env, s.sub, 'analysis');
     return c.json({ result: JSON.parse(hit) as AnalysisResult, cached: true, remainingToday: Math.max(0, cap - used - 1) });
+  }
+
+  // Look at the real creative: transcribe the audio and read the frame (both cached, best-effort)
+  let transcript: string | undefined;
+  let visual: string | undefined;
+  if (body.item) {
+    const [tr, vis] = await Promise.all([
+      body.item.type === 'image' ? Promise.resolve(null) : transcribe(c.env, body.item.videoUrl),
+      describeVisual(c.env, body.item.thumbnail, lang),
+    ]);
+    transcript = tr?.text;
+    visual = vis ?? undefined;
+    body.item = { ...body.item, transcript, visual };
   }
 
   const run = await nimGenerate(c.env, [
@@ -303,6 +326,14 @@ analysis.post('/script', async (c) => {
   const parsed = run.text ? extractJson<AnalysisResult>(run.text) : null;
   console.log(`analysis: run.judgedBy=${run.judgedBy} run.error=${run.error ?? '-'} parsed=${parsed ? 'yes' : 'no'} head=${(run.text ?? '').slice(0, 240)}`);
   const result = parsed ? hardenAI(parsed, lang) : heuristicResult(text, body.item, lang);
+  result.transcript = transcript;
+  result.visual = visual;
+  if (parsed) {
+    const used: string[] = [lang === 'ar' ? 'النص' : 'copy'];
+    if (transcript) used.push(lang === 'ar' ? 'تفريغ الصوت' : 'audio transcript');
+    if (visual) used.push(lang === 'ar' ? 'الصورة' : 'visual frame');
+    result.sourceNote = (lang === 'ar' ? 'تحليل AI اعتمد على: ' : 'AI analysis based on: ') + used.join(' + ');
+  }
 
   if (parsed) await c.env.CACHE.put(key, JSON.stringify(result), { expirationTtl: 7 * 86400 });
   await incrUsage(c.env, s.sub, 'analysis');

@@ -159,6 +159,11 @@ export default function Spy() {
     const run0 = params.get('run');
     if (!q0) return;
     setQuery(q0);
+    // plain hand-off (no run/track flag): just prefill — the user picks the platform and searches
+    if (mode0 !== 'track' && run0 !== '1') {
+      setParams({}, { replace: true });
+      return;
+    }
     const plat = platform || 'meta';
     setPlatform(plat);
     (async () => {
@@ -382,7 +387,7 @@ export default function Spy() {
               <div className="found-row" key={`${h.platform}:${h.handle}:${i}`}>
                 <PlatformTag source={h.platform} />
                 <span className="found-meta">
-                  <span className="found-handle">@{h.handle}</span>
+                  <span className="found-handle">@{h.handle.replace(/^@+/, '')}</span>
                 </span>
                 <span className="found-actions">
                   <a className="abtn abtn-sm abtn-ghost" href={h.url} target="_blank" rel="noreferrer noopener" aria-label={`${t('track_open')} @${h.handle}`}>

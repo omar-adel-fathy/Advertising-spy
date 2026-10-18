@@ -138,3 +138,13 @@ export const IconSpark = (p: P) => (
 export const IconUser = (p: P) => (
   <S {...p}><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></S>
 );
+
+export const IconHistory = (p: P) => (
+  <S {...p}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></S>
+);
+export const IconPlay = (p: P) => (
+  <S {...p}><path d="M7 4.5v15l13-7.5z" /></S>
+);
+export const IconBrain = (p: P) => (
+  <S {...p}><path d="M9 3a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V4a2 2 0 0 0-3-1z" /><path d="M15 3a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1" /></S>
+);

@@ -3,7 +3,9 @@
 // workspace, and produces a downloadable ad plan. Nothing is invented: the
 // backend (routes/agent.ts) only cites creatives and hooks that exist in D1.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, AgentReport, friendlyError } from '../../api';
+import { useSearchParams } from 'react-router-dom';
+import { api, AgentReport, AgentStep, FoundAd, ChatSummary, friendlyError } from '../../api';
+import AdEmbeds from '../../components/AdEmbed';
 import { useLang } from '../../i18n';
 import { useAuth } from '../../auth';
 import { useToast } from '../../ui';
@@ -12,13 +14,14 @@ import { applyKit, kitFromAnalysis } from '../../lib/brandKit';
 import { platformLabel, platformMark } from '../../lib/platforms';
 import {
   IconPaperclip, IconMic, IconArrowUp, IconClose, IconFile, IconDownload,
-  IconCopy, IconPrint, IconRadar, IconInbox, IconSpark, IconZap,
+  IconCopy, IconPrint, IconRadar, IconInbox, IconSpark, IconZap, IconHistory, IconPlus, IconTrash, IconBrain,
 } from '../../icons';
 
 interface Turn {
   role: 'user' | 'assistant';
   text?: string;
   report?: AgentReport;
+  ads?: FoundAd[];
   judgedBy?: string;
   aiError?: string;
   /** attachment names carried by a user turn */
@@ -44,16 +47,25 @@ export default function Agent() {
   const { t, lang, rtl } = useLang();
   const { me } = useAuth();
   const [, push] = useToast();
+  const [params, setParams] = useSearchParams();
+  const askedRef = useRef(false);
+  const turnsRef = useRef<Turn[]>([]);
 
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
-  const [mode, setMode] = useState<'chat' | 'report'>('report');
+  const [mode, setMode] = useState<'chat' | 'report'>('chat');
   const [busy, setBusy] = useState(false);
   const [greetName, setGreetName] = useState('');
   const [files, setFiles] = useState<Attachment[]>([]);
   const [listening, setListening] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
   const [replies, setReplies] = useState(0);
+  const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [liveAds, setLiveAds] = useState<FoundAd[]>([]);
+  const [chatId, setChatId] = useState(() => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+  const [drawer, setDrawer] = useState(false);
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [memory, setMemory] = useState<string[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -68,8 +80,12 @@ export default function Agent() {
   const parsing = files.some((f) => f.reading);
 
   useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+
+  useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns, busy]);
+  }, [turns, busy, liveAds]);
 
   // the greeting speaks to the BUSINESS, not the personal Google account —
   // the brand name wins once the user has named their company
@@ -282,6 +298,50 @@ export default function Agent() {
     push(t('apply_to_brand_ok'));
   };
 
+  // ------------------------------------------------------------ history
+  const saveChat = (id: string, all: Turn[]) => {
+    const first = all.find((x) => x.role === 'user')?.text ?? '';
+    void api.agentChatSave(id, first.slice(0, 70), all.slice(-60)).catch(() => undefined);
+  };
+
+  const openHistory = () => {
+    setDrawer(true);
+    api.agentChats().then((r) => setChats(r.chats)).catch(() => undefined);
+    api.agentMemory().then((r) => setMemory(r.notes)).catch(() => undefined);
+  };
+
+  const newChat = () => {
+    if (busy) return;
+    setTurns([]);
+    setChatId(`c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+    setDrawer(false);
+  };
+
+  const loadChat = async (id: string) => {
+    if (busy) return;
+    try {
+      const r = await api.agentChatGet(id);
+      setTurns(r.turns as Turn[]);
+      setChatId(id);
+      setDrawer(false);
+    } catch {
+      push(t('err_generic'));
+    }
+  };
+
+  const deleteChat = async (id: string) => {
+    await api.agentChatDelete(id).catch(() => undefined);
+    setChats((prev) => prev.filter((c) => c.id !== id));
+    if (id === chatId) newChat();
+  };
+
+  const patchAd = (turnIdx: number, n: number, patch: Partial<FoundAd>) => {
+    const next = turnsRef.current.map((x, i) => (i === turnIdx && x.ads ? { ...x, ads: x.ads.map((a) => (a.n === n ? { ...a, ...patch } : a)) } : x));
+    turnsRef.current = next;
+    setTurns(next);
+    saveChat(chatId, next);
+  };
+
   // ------------------------------------------------------------ send
   const send = useCallback(
     async (raw?: string) => {
@@ -293,28 +353,63 @@ export default function Agent() {
         .filter((f) => !f.reading)
         .map((f) => ({ name: f.name, text: f.text, images: f.images ?? undefined }));
       if (sentFiles.length) setFiles([]);
-      setTurns((prev) => [...prev, { role: 'user', text: message, files: sentFiles.map((f) => f.name) }]);
+      {
+        const n: Turn[] = [...turnsRef.current, { role: 'user', text: message, files: sentFiles.map((f) => f.name) }];
+        turnsRef.current = n;
+        setTurns(n);
+      }
       setBusy(true);
       try {
-        const r = await api.agentRun({ message, mode, lang, attachments: sentFiles });
+        const history = turns
+          .filter((x) => x.text)
+          .slice(-10)
+          .map((x) => ({ role: x.role as 'user' | 'assistant', text: x.text as string }));
+        setSteps([]);
+        setLiveAds([]);
+        let seenAds: FoundAd[] = [];
+        const onAds = (ads: FoundAd[]) => {
+          seenAds = [...seenAds.filter((a) => !ads.some((b) => b.n === a.n)), ...ads];
+          setLiveAds(seenAds);
+        };
+        const onStep = (st: AgentStep) =>
+          setSteps((prev) => (prev.some((x) => x.id === st.id) ? prev.map((x) => (x.id === st.id ? st : x)) : [...prev, st]));
+        const r = await api.agentRunStream({ message, mode, lang, attachments: sentFiles, history }, onStep, onAds);
         const meta = r.data;
+        let after: Turn[];
         if (mode === 'chat' && r.chat) {
-          setTurns((prev) => [...prev, { role: 'assistant', text: r.chat!.text, judgedBy: r.chat!.judgedBy, meta }]);
+          after = [...turnsRef.current, { role: 'assistant', text: r.chat.text, judgedBy: r.chat.judgedBy, meta, ads: r.ads?.length ? r.ads : seenAds }];
         } else if (r.report) {
-          setTurns((prev) => [...prev, { role: 'assistant', report: r.report, judgedBy: r.judgedBy, aiError: r.aiError, meta }]);
+          after = [...turnsRef.current, { role: 'assistant', report: r.report, judgedBy: r.judgedBy, aiError: r.aiError, meta }];
         } else {
           throw new Error('EMPTY');
         }
+        turnsRef.current = after;
+        setTurns(after);
+        saveChat(chatId, after);
         setReplies((n) => n + 1);
       } catch (err) {
-        push(t('agent_error_title') + ' · ' + t(friendlyError((err as Error & { code?: string }).code)));
+        // a visible, persistent error bubble (a toast vanishes before it can be read)
+        const code = (err as Error & { code?: string }).code;
+        setTurns((prev) => [...prev, { role: 'assistant', text: `${t('agent_error_title')} — ${t(friendlyError(code))}${code ? ` (${code})` : ''}` }]);
       } finally {
+        setSteps([]);
+        setLiveAds([]);
         setBusy(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [input, busy, parsing, mode, lang, files],
+    [input, busy, parsing, mode, lang, files, turns, chatId],
   );
+
+  // hand-off from the landing search bar with the AI chip on: start researching right away
+  useEffect(() => {
+    const ask = (params.get('ask') ?? '').trim();
+    if (!ask || askedRef.current) return;
+    askedRef.current = true;
+    setParams({}, { replace: true });
+    void send(`Research "${ask.slice(0, 80)}": who they are, what they sell and how their ads look. Use real ads.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ------------------------------------------------------------ render
   const greetBase = greetName || firstName();
@@ -323,6 +418,68 @@ export default function Agent() {
   return (
     <div className={`agent-page${started ? ' started' : ''}`}>
       <div id="agent-print-holder" aria-hidden="true" />
+
+      <div className="agent-topbar">
+        {started ? (
+          <button type="button" className="abtn abtn-sm abtn-ghost" onClick={newChat} disabled={busy}>
+            <IconPlus size={14} /> {t('agent_new_chat')}
+          </button>
+        ) : null}
+        <button type="button" className="abtn abtn-sm abtn-ghost" onClick={openHistory}>
+          <IconHistory size={14} /> {t('agent_history')}
+        </button>
+      </div>
+
+      {drawer ? (
+        <>
+          <div className="agent-drawer-back" onClick={() => setDrawer(false)} />
+          <aside className="agent-drawer" dir={rtl ? 'rtl' : 'ltr'} aria-label={t('agent_history_title')}>
+            <div className="agent-drawer-head">
+              <span>{t('agent_history_title')}</span>
+              <button type="button" className="save-btn" onClick={() => setDrawer(false)} aria-label={t('recent_clear')}>
+                <IconClose size={16} />
+              </button>
+            </div>
+            <div className="agent-drawer-body">
+              <button type="button" className="abtn abtn-primary" onClick={newChat} disabled={busy}>
+                <IconPlus size={14} /> {t('agent_new_chat')}
+              </button>
+              {chats.length ? (
+                chats.map((c) => (
+                  <div key={c.id} className={`agent-chat-row${c.id === chatId ? ' on' : ''}`}>
+                    <button type="button" className="agent-chat-open" onClick={() => loadChat(c.id)}>
+                      <b dir="auto">{c.title || '—'}</b>
+                      <span>{c.updated_at.slice(0, 16).replace('T', ' ')}</span>
+                    </button>
+                    <button type="button" className="save-btn" onClick={() => deleteChat(c.id)} aria-label={t('agent_chat_delete')} title={t('agent_chat_delete')}>
+                      <IconTrash size={14} />
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <p className="agent-empty">{t('agent_history_empty')}</p>
+              )}
+            </div>
+            <div className="agent-mem">
+              <h4><IconBrain size={13} /> {t('agent_memory_title')}</h4>
+              {memory.length ? (
+                <>
+                  <ul>{memory.map((m, i) => <li key={i} dir="auto">{m}</li>)}</ul>
+                  <button
+                    type="button"
+                    className="abtn abtn-sm abtn-ghost"
+                    onClick={() => api.agentMemoryClear().then(() => setMemory([])).catch(() => undefined)}
+                  >
+                    {t('agent_memory_clear')}
+                  </button>
+                </>
+              ) : (
+                <p className="agent-empty">{t('agent_memory_empty')}</p>
+              )}
+            </div>
+          </aside>
+        </>
+      ) : null}
 
       {!started ? (
         <div className="agent-hero">
@@ -371,15 +528,16 @@ export default function Agent() {
                   {x.meta ? <DataReceipt meta={x.meta} /> : null}
                 </div>
               ) : (
-                <div className="agent-bubble agent-bubble-assistant">
+                <div className="agent-bubble agent-bubble-assistant" style={{ whiteSpace: 'pre-wrap' }}>
                   {x.text}
+                  {x.ads?.length ? <AdEmbeds ads={x.ads} onPatch={(n, patch) => patchAd(i, n, patch)} /> : null}
                   {x.meta ? <DataReceipt meta={x.meta} /> : null}
                   {x.judgedBy === 'heuristic' ? <p className="agent-note">{t('agent_local_note')}</p> : null}
                 </div>
               )}
             </div>
           ))}
-          {busy ? <ThinkingBubble /> : null}
+          {busy ? <ThinkingBubble steps={steps} ads={liveAds} /> : null}
         </div>
       )}
 
@@ -508,13 +666,27 @@ function AgentEye() {
   );
 }
 
-function ThinkingBubble() {
+function ThinkingBubble({ steps, ads }: { steps: AgentStep[]; ads: FoundAd[] }) {
   const { t } = useLang();
   return (
     <div className="agent-msg agent-msg-assistant">
-      <div className="agent-bubble agent-bubble-assistant agent-thinking" aria-live="polite">
-        <span className="bspin" />
-        <span>{t('agent_thinking')}</span>
+      <div className="agent-bubble agent-bubble-assistant agent-thinking agent-steps" aria-live="polite">
+        {steps.length ? (
+          <ul className="agent-step-list">
+            {steps.map((s) => (
+              <li key={s.id} className={`agent-step agent-step-${s.state}`}>
+                {s.state === 'run' ? <span className="bspin" /> : <span className="agent-step-dot">{s.state === 'ok' ? '✓' : '!'}</span>}
+                <span>{s.text}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <>
+            <span className="bspin" />
+            <span>{t('agent_thinking')}</span>
+          </>
+        )}
+        {ads.length ? <AdEmbeds ads={ads} /> : null}
       </div>
     </div>
   );

@@ -3,6 +3,8 @@ export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
   ASSETS: Fetcher;
+  /** Cloudflare Workers AI (Whisper speech-to-text) — optional */
+  AI?: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
 
   SITE_URL: string;
   APIFY_ACTOR_TIKTOK: string;
@@ -14,6 +16,7 @@ export interface Env {
   DAILY_HARVEST: string;
   DAILY_BRANDKITS?: string;
   DAILY_AGENT?: string;
+  DAILY_INSPECT?: string;
   AGENT_MODELS?: string;
 
   APIFY_API_KEYS?: string;

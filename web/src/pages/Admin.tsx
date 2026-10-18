@@ -4,9 +4,20 @@ import React, { useEffect, useState } from 'react';
 import { api, AdminListing } from '../api';
 import { useLang } from '../i18n';
 import { Footer, LogoMark, Spinner, useToast } from '../ui';
+import { OverviewPane, LivePane, PeoplePane, EventsPane } from './AdminAnalytics';
+import { ResultsPane, ViewHost, View } from './AdminResults';
 
 const STATUSES = ['pending', 'approved', 'featured', 'rejected'] as const;
-const PANES = ['listings', 'users', 'audit'] as const;
+const PANES = ['overview', 'live', 'people', 'results', 'events', 'listings', 'system'] as const;
+const PANE_LABEL: Record<(typeof PANES)[number], [string, string]> = {
+  overview: ['Overview', 'نظرة عامة'],
+  live: ['Live now', 'مباشر الآن'],
+  people: ['People', 'الأشخاص'],
+  results: ['Searches & results', 'البحث والنتائج'],
+  events: ['Event log', 'سجل الأحداث'],
+  listings: ['Listings', 'الإعلانات'],
+  system: ['System', 'النظام'],
+};
 
 type PoolData = Awaited<ReturnType<typeof api.adminPool>>;
 type KeysData = Awaited<ReturnType<typeof api.apifyKeys>>;
@@ -17,15 +28,15 @@ export default function Admin() {
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [pane, setPane] = useState<(typeof PANES)[number]>('listings');
+  const [pane, setPane] = useState<(typeof PANES)[number]>('overview');
   const [status, setStatus] = useState<(typeof STATUSES)[number]>('pending');
   const [listings, setListings] = useState<AdminListing[] | null>(null);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.adminStats>> | null>(null);
   const [pool, setPool] = useState<PoolData | null>(null);
   const [keyPool, setKeyPool] = useState<KeysData | null>(null);
   const [keyInput, setKeyInput] = useState('');
-  const [users, setUsers] = useState<Awaited<ReturnType<typeof api.adminUsers>>['items'] | null>(null);
   const [audit, setAudit] = useState<Awaited<ReturnType<typeof api.adminAudit>>['items'] | null>(null);
+  const [view, setView] = useState<View | null>(null);
   const [, push] = useToast();
 
   useEffect(() => {
@@ -53,13 +64,10 @@ export default function Admin() {
   // users / activity load lazily on first open
   useEffect(() => {
     if (!authed) return;
-    if (pane === 'users' && users === null) {
-      api.adminUsers().then((r) => setUsers(r.items)).catch(() => setUsers([]));
-    }
-    if (pane === 'audit' && audit === null) {
+    if (pane === 'system' && audit === null) {
       api.adminAudit().then((r) => setAudit(r.items)).catch(() => setAudit([]));
     }
-  }, [authed, pane, users, audit]);
+  }, [authed, pane, audit]);
 
   if (authed === null) return <div className="center-page"><Spinner /></div>;
 
@@ -155,8 +163,17 @@ export default function Admin() {
       </div>
 
       <div className="container" style={{ paddingBottom: 60 }}>
+        {/* pane tabs */}
+        <div className="admin-tabs">
+          {PANES.map((p) => (
+            <button key={p} className={`tab-btn ${pane === p ? 'active' : ''}`} onClick={() => { setView(null); setPane(p); }}>
+              {PANE_LABEL[p][lang === 'ar' ? 1 : 0]}
+            </button>
+          ))}
+        </div>
+
         {/* stats */}
-        {stats ? (
+        {pane === 'system' && stats ? (
           <div className="card-soft stats-grid" style={{ marginBottom: 20 }}>
             <div><div className="stat-num">{stats.users}</div><div className="stat-label">{t('admin_tab_users')}</div></div>
             <div><div className="stat-num" style={{ color: 'var(--gold)' }}>{stats.listings.pending}</div><div className="stat-label">{t('admin_pending')}</div></div>
@@ -167,7 +184,7 @@ export default function Admin() {
         ) : null}
 
         {/* private Apify key pool — managed from here, shown masked only */}
-        <div className="card-soft" style={{ marginBottom: 20 }}>
+        {pane === 'system' ? <div className="card-soft" style={{ marginBottom: 20 }}>
           <h4 style={{ margin: '0 0 8px', fontSize: 14 }}>🔑 {t('admin_keys_add')}</h4>
           <p style={{ margin: '0 0 12px', color: 'var(--text-dim)', fontSize: 12.5, lineHeight: 1.7 }}>{t('admin_keys_add_hint')}</p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: keyPool?.managed.total ? 14 : 0 }}>
@@ -218,10 +235,10 @@ export default function Admin() {
               )}
             </>
           ) : null}
-        </div>
+        </div> : null}
 
         {/* infrastructure readout */}
-        {pool ? (
+        {pane === 'system' && pool ? (
           <div className="card-soft" style={{ marginBottom: 20 }}>
             <h4 style={{ margin: '0 0 8px', fontSize: 14 }}>🔌 {t('admin_pool')}</h4>
             <div className="pool-row"><span className="pool-dot" style={{ background: pool.apify ? 'var(--teal)' : 'var(--danger)' }} /> Apify keys: {pool.apify ? `${pool.apify.totalKeys} · tripped: ${(pool.apify.perKey ?? []).filter((k) => k.disabled).length}` : 'NOT CONFIGURED'}</div>
@@ -236,16 +253,14 @@ export default function Admin() {
           </div>
         ) : null}
 
-        {/* pane tabs */}
-        <div className="admin-tabs">
-          {PANES.map((p) => (
-            <button key={p} className={`tab-btn ${pane === p ? 'active' : ''}`} onClick={() => setPane(p)}>
-              {t(p === 'listings' ? 'admin_tab_listings' : p === 'users' ? 'admin_tab_users' : 'admin_tab_audit')}
-            </button>
-          ))}
-        </div>
+        {view ? <ViewHost view={view} lang={lang} back={() => setView(null)} /> : null}
+        {!view && pane === 'overview' ? <OverviewPane lang={lang} /> : null}
+        {!view && pane === 'live' ? <LivePane lang={lang} open={setView} /> : null}
+        {!view && pane === 'people' ? <PeoplePane lang={lang} open={setView} /> : null}
+        {!view && pane === 'results' ? <ResultsPane lang={lang} open={setView} /> : null}
+        {!view && pane === 'events' ? <EventsPane lang={lang} open={setView} /> : null}
 
-        {pane === 'listings' ? (
+        {!view && pane === 'listings' ? (
           <>
             <div className="admin-tabs">
               {STATUSES.map((s) => (
@@ -277,31 +292,12 @@ export default function Admin() {
           </>
         ) : null}
 
-        {pane === 'users' ? (
-          users === null ? <Spinner /> : users.length ? (
-            <div className="card-soft" style={{ display: 'grid', gap: 0 }}>
-              {users.map((u) => (
-                <div className="pool-row" key={u.id} style={{ borderBottom: 'none', display: 'grid', gridTemplateColumns: '1fr auto auto' }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13.5, direction: 'ltr', textAlign: 'start' }}>{u.name || '—'} · {u.email}</div>
-                    <div style={{ color: 'var(--text-dim)', fontSize: 12 }}>{t('admin_provider')}: {u.provider} · {t('admin_joined')}: {u.created_at?.slice(0, 10)}</div>
-                  </div>
-                  <span style={{ color: 'var(--text-dim)', fontSize: 12 }}>{u.locale?.toUpperCase() || '—'}</span>
-                  <span style={{ fontSize: 12, color: u.consent_at ? 'var(--teal)' : 'var(--gold)' }}>{u.consent_at ? '✓' : '…'}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="empty-state">{t('admin_user_empty')}</div>
-          )
-        ) : null}
-
-        {pane === 'audit' ? (
+        {pane === 'system' ? (
           audit === null ? <Spinner /> : audit.length ? (
             <div className="card-soft">
               {audit.map((a) => (
-                <div className="audit-item" key={a.id}>
-                  <span className="when">{a.created_at}</span>
+                <div className="audit-item" key={a.at + a.action}>
+                  <span className="when">{a.at}</span>
                   <span className="who">{a.who}</span>
                   <span className="what"><b>{a.action}</b>{a.detail ? ` — ${a.detail}` : ''}</span>
                 </div>

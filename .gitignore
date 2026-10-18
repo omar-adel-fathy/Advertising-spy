@@ -60,3 +60,7 @@ backend/.wrangler/
 
 app-example
 .opencode
+
+# local secrets (never commit)
+backend/apify-keys.txt
+backend/.dev.vars
