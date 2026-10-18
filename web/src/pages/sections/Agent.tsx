@@ -11,6 +11,7 @@ import { useAuth } from '../../auth';
 import { useToast } from '../../ui';
 import { parseDoc as extractDocText } from '../../lib/docText';
 import { applyKit, kitFromAnalysis } from '../../lib/brandKit';
+import RichText from '../../components/RichText';
 import { platformLabel, platformMark } from '../../lib/platforms';
 import {
   IconPaperclip, IconMic, IconArrowUp, IconClose, IconFile, IconDownload,
@@ -103,9 +104,24 @@ export default function Agent() {
     turnsRef.current = turns;
   }, [turns]);
 
+  // follow the conversation: a new message always jumps to the bottom; live progress
+  // (thinking steps, ads streaming in) only follows if the user hasn't scrolled up to read
+  const pinnedRef = useRef(true);
+  const lastCountRef = useRef(0);
+  const onThreadScroll = () => {
+    const el = scrollRef.current;
+    if (el) pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns, busy, liveAds]);
+    const el = scrollRef.current;
+    if (!el) return;
+    const newTurn = turns.length !== lastCountRef.current;
+    lastCountRef.current = turns.length;
+    if (!newTurn && !pinnedRef.current) return;
+    pinnedRef.current = true;
+    // after layout (images/embeds) so we land on the real bottom
+    requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight, behavior: newTurn ? 'auto' : 'smooth' }));
+  }, [turns, busy, liveAds, steps]);
 
   // the greeting speaks to the BUSINESS, not the personal Google account —
   // the brand name wins once the user has named their company
@@ -520,7 +536,7 @@ export default function Agent() {
           <p className="agent-hero-sub">{t('app_assistant')}</p>
         </div>
       ) : (
-        <div className="agent-thread" ref={scrollRef}>
+        <div className="agent-thread" ref={scrollRef} onScroll={onThreadScroll}>
           {turns.map((x, i) => (
             <div key={i} className={`agent-msg agent-msg-${x.role}`}>
               {x.role === 'user' ? (
@@ -565,8 +581,8 @@ export default function Agent() {
                   {x.meta ? <DataReceipt meta={x.meta} /> : null}
                 </div>
               ) : (
-                <div className="agent-bubble agent-bubble-assistant" style={{ whiteSpace: 'pre-wrap' }}>
-                  {x.text}
+                <div className="agent-bubble agent-bubble-assistant">
+                  <RichText text={x.text ?? ''} />
                   {x.ads?.length ? <AdEmbeds ads={x.ads} onPatch={(n, patch) => patchAd(i, n, patch)} /> : null}
                   {x.meta ? <DataReceipt meta={x.meta} /> : null}
                   {x.judgedBy === 'heuristic' ? <p className="agent-note">{t('agent_local_note')}</p> : null}

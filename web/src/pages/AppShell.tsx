@@ -137,6 +137,8 @@ export default function AppShell() {
 
   const seg = location.pathname.split('/')[2] ?? 'agent';
   const titleKey = TITLES[seg] ?? 'nav_agent';
+  // the Agent is a chat: it owns the viewport and scrolls its own thread
+  const isAgent = !seg || seg === 'agent';
 
   const firstName = () => {
     const raw = (me?.user.name || me?.user.email || '').trim();
@@ -252,7 +254,7 @@ export default function AppShell() {
         />
       ) : null}
 
-      <div className="app-frame">
+      <div className={`app-frame${isAgent ? ' is-agent' : ''}`}>
         <header className="app-top">
           <button className="app-icon-btn" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer((v) => !v)}>
             {drawer ? <IconClose size={17} /> : <IconMenu size={17} />}
@@ -284,7 +286,7 @@ export default function AppShell() {
           </Routes>
         </main>
 
-        <footer className="app-foot">
+        {isAgent ? null : (<footer className="app-foot">
           <span>© {new Date().getFullYear()} AdSpyer</span>
           <span className="fsep">·</span>
           <DevCredit />
@@ -292,7 +294,7 @@ export default function AppShell() {
           <a href="/privacy">{t('footer_privacy')}</a>
           <span className="fsep">·</span>
           <a href="/terms">{t('footer_terms')}</a>
-        </footer>
+        </footer>)}
       </div>
     </div>
   );

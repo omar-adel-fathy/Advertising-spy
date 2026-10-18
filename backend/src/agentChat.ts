@@ -422,7 +422,7 @@ export async function runChatAgent(
       aiError = run.error ?? 'NIM_EMPTY';
       break;
     }
-    const parsed = extractJson<{ tool?: string; args?: Record<string, unknown>; answer?: string }>(run.text);
+    const parsed = parseTurn(run.text);
     if (parsed?.tool && step < MAX_STEPS - 1) {
       const ar = ctx.lang === 'ar';
       const thought = typeof (parsed as { thought?: unknown }).thought === 'string' ? String((parsed as { thought?: string }).thought).slice(0, 220) : '';
@@ -463,13 +463,66 @@ export async function runChatAgent(
       msgs.push({ role: 'user', content: `TOOL_RESULT ${parsed.tool}:\n${result.slice(0, 6000)}\n\nNow call another tool if truly needed, otherwise reply with {"answer":"..."}.` });
       continue;
     }
-    const answer = (parsed?.answer ?? (parsed ? '' : run.text)).toString().trim();
+    // never show the protocol to the user: no parsable answer and the text looks like JSON → ask again
+    const answer = (parsed?.answer ?? (parsed || looksLikeProtocol(run.text) ? '' : run.text)).toString().trim();
     if (answer) return { text: answer.slice(0, 3500), judgedBy: 'nvidia_ai' };
     // JSON without an answer on the last step → force a final answer once
     msgs.push({ role: 'assistant', content: run.text.slice(0, 1500) });
     msgs.push({ role: 'user', content: 'Reply now with {"answer":"..."} using what you have.' });
   }
   return { ...(await fallbackAnswer(ctx, p.queries)), aiError };
+}
+
+type Turn = { tool?: string; args?: Record<string, unknown>; answer?: string; thought?: string };
+
+/** Models sometimes break the one-JSON-object protocol (two objects glued together,
+ * a stray quote, prose around it). Recover the tool call / answer instead of
+ * dumping raw JSON into the chat. */
+export function parseTurn(raw: string): Turn | null {
+  const whole = extractJson<Turn>(raw);
+  if (whole && (whole.tool || whole.answer)) return whole;
+  const merged: Turn = { ...(whole ?? {}) };
+  // every balanced {...} candidate, string-aware
+  const text = raw.replace(/```json/gi, '```').replace(/```/g, '');
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '{') continue;
+    let depth = 0;
+    let inStr = false;
+    for (let j = i; j < text.length; j++) {
+      const ch = text[j];
+      if (inStr) {
+        if (ch === '\\') j++;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) {
+        try {
+          const obj = JSON.parse(text.slice(i, j + 1)) as Turn;
+          if (obj && typeof obj === 'object') Object.assign(merged, obj);
+          i = j;
+        } catch {
+          /* not an object — keep scanning */
+        }
+        break;
+      }
+    }
+  }
+  if (!merged.answer) {
+    const m = /"answer"\s*:\s*"((?:[^"\\]|\\.)*)"/s.exec(text);
+    if (m) {
+      try {
+        merged.answer = JSON.parse(`"${m[1]}"`) as string;
+      } catch {
+        merged.answer = m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+      }
+    }
+  }
+  return merged.tool || merged.answer ? merged : whole;
+}
+
+function looksLikeProtocol(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith('{') || /"(thought|answer|tool)"\s*:/.test(t);
 }
 
 // ------------------------------------------------------------------ no-AI fallback

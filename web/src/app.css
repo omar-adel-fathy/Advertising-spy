@@ -1810,3 +1810,36 @@ button.creative-media { border: 0; padding: 0; width: 100%; cursor: zoom-in; fon
   .viewer { grid-template-columns: 1fr; grid-template-rows: 55vh auto; height: 100%; border-radius: 0; overflow-y: auto; }
   .viewer-side { overflow: visible; }
 }
+
+/* ---------- Agent: chat owns the viewport, the thread scrolls inside it ---------- */
+.app-frame.is-agent { height: 100vh; height: 100dvh; min-height: 0; }
+.app-frame.is-agent .app-content {
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  max-width: none; padding: 16px 24px 14px;
+}
+.app-frame.is-agent .agent-page { flex: 1; min-height: 0; max-width: none; }
+.app-frame.is-agent .agent-thread {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 10px 8px 18px; scrollbar-gutter: stable both-edges;
+}
+/* one centred reading column for every part of the chat */
+.app-frame.is-agent .agent-thread > *,
+.app-frame.is-agent .agent-topbar,
+.app-frame.is-agent .agent-dock-inner,
+.app-frame.is-agent .agent-suggest,
+.app-frame.is-agent .agent-hero { width: 100%; max-width: 860px; margin-inline: auto; }
+.app-frame.is-agent .agent-dock { position: static; padding: 8px 0 0; flex: none; }
+.app-frame.is-agent .agent-topbar { flex: none; }
+@media (max-width: 960px) {
+  .app-frame.is-agent .app-content { padding: 10px 12px 10px; }
+  .app-frame.is-agent .agent-thread { padding: 8px 2px 12px; scrollbar-gutter: auto; }
+}
+
+/* formatted agent answers */
+.rich-text { display: grid; gap: 10px; line-height: 1.8; font-size: 14.5px; color: var(--atext); overflow-wrap: anywhere; }
+.rich-text p { margin: 0; }
+.rich-text h4 { margin: 6px 0 -2px; font-size: 14.5px; font-weight: 700; }
+.rich-text ul, .rich-text ol { margin: 0; padding-inline-start: 22px; display: grid; gap: 6px; }
+.rich-text li::marker { color: var(--aaccent); font-weight: 700; }
+.rich-text a { color: var(--aaccent); text-decoration: none; }
+.rich-text a:hover { text-decoration: underline; }
