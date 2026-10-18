@@ -330,8 +330,8 @@ analysis.post('/script', async (c) => {
     nimGenerate(c.env, [
       { role: 'system', content: systemPrompt(lang) },
       { role: 'user', content: body.item ? userPromptItem(body.item, lang) : userPromptScript(text, lang) },
-    ], { maxTokens: 2200, temperature: 0.25, timeoutMs: Math.min(40_000, Math.max(15_000, left())) }),
-    Math.max(15_000, left()),
+    ], { maxTokens: 2200, temperature: 0.25, timeoutMs: 30_000, budgetMs: Math.max(30_000, left()) }),
+    Math.max(30_000, left()) + 8_000,
     { text: null, judgedBy: 'none' as const, error: 'AI_TIMEOUT' },
   );
 
@@ -371,6 +371,11 @@ analysis.post('/remix', async (c) => {
   } catch {
     /* keep empty */
   }
+  // no profile sent (fresh device / cleared storage) → use the one saved on the account
+  if (brand === '{}') {
+    const row = await c.env.DB.prepare('SELECT payload FROM brands WHERE user_id = ?1').bind(s.sub).first<{ payload: string }>();
+    if (row?.payload) brand = row.payload.slice(0, 2000);
+  }
 
   const sys = `You rewrite winning ads into ORIGINAL scripts for the user's brand. Keep the proven structural skeleton, replace the words. ${lang === 'ar' ? 'اكتب بالفصحى العربية الطبيعية (نفس لهجة الإعلانات).' : 'Write natural marketing English.'} Reply with EXACTLY one JSON object: {"hook":"...","script":["beat","beat","beat","beat"],"cta":"...","tips":["3 execution tips"]}. No fences.`;
   const usr = `Original winner:\n---\n${text.slice(0, 4000)}\n---\nBrand profile: ${brand}\nTone: ${body.tone ?? 'confident'}\nProduce the new script now.`;
@@ -378,7 +383,7 @@ analysis.post('/remix', async (c) => {
   const run = await nimGenerate(c.env, [
     { role: 'system', content: sys },
     { role: 'user', content: usr },
-  ], { maxTokens: 2400, temperature: 0.7 });
+  ], { maxTokens: 2400, temperature: 0.7, timeoutMs: 30_000, budgetMs: 60_000 });
   const parsed = run.text ? extractJson<{ hook: string; script: string[]; cta: string; tips: string[] }>(run.text) : null;
   if (parsed) {
     await incrUsage(c.env, s.sub, 'analysis');
@@ -420,7 +425,7 @@ function hardenAI(parsed: AnalysisResult, lang: 'ar' | 'en'): AnalysisResult {
   r.hookOpener = String(r.hookOpener ?? '');
   r.recommendation = String(r.recommendation ?? '');
   r.judgedBy = 'nvidia_ai';
-  r.sourceNote = lang === 'ar' ? 'تحليل NVIDIA AI (تقديري — راجعه بعينك).' : 'NVIDIA AI analysis (estimate — give it your own pass).';
+  r.sourceNote = lang === 'ar' ? 'تحليل AI (تقديري — راجعه بعينك).' : 'AI analysis (estimate — give it your own pass).';
   return r;
 }
 

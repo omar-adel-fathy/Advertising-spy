@@ -94,7 +94,7 @@ export default function ScriptLab() {
 
         {report ? (
           <div className="panel">
-            <AnalysisReport result={report} itemText={text} />
+            <AnalysisReport result={report} itemText={text} onRetry={go} retrying={busy} />
           </div>
         ) : null}
       </div>

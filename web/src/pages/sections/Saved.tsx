@@ -1,17 +1,25 @@
-// Saved — the user's personal hook library. Real persistence via the account
-// API; destructive removal goes through a confirmation dialog.
+// Saved — the user's personal swipe file. Saves carry the whole creative, so
+// each one shows its real media, opens full-screen (play / download) and can be
+// analyzed again. Older text-only saves still render as quotes. Destructive
+// removal goes through a confirmation dialog.
 import React, { useEffect, useState } from 'react';
-import { api, SavedHook } from '../../api';
+import { api, AnalysisResult, friendlyError, MediaItem, SavedHook } from '../../api';
 import { useLang } from '../../i18n';
 import { Modal, Spinner, useToast } from '../../ui';
 import { PlatformTag } from '../../lib/platforms';
+import { AnalysisModal } from '../../components/AnalysisReport';
+import CreativeCard from '../../components/CreativeCard';
+import AdViewer from '../../components/AdViewer';
 import { IconBookmark, IconInbox, IconTrash } from '../../icons';
 
 export default function Saved() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [items, setItems] = useState<SavedHook[] | null>(null);
   const [confirm, setConfirm] = useState<SavedHook | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [viewer, setViewer] = useState<MediaItem | null>(null);
+  const [analyzing, setAnalyzing] = useState<string | null>(null);
+  const [report, setReport] = useState<{ item: MediaItem; result: AnalysisResult } | null>(null);
   const [, push] = useToast();
 
   const load = async () => {
@@ -40,7 +48,25 @@ export default function Saved() {
     }
   };
 
+  const analyze = async (item: MediaItem) => {
+    if (analyzing) return;
+    setAnalyzing(item.id);
+    try {
+      const r = await api.analyzeScript({ text: item.caption || item.title, lang, item });
+      setViewer(null);
+      setReport({ item, result: r.result });
+    } catch (err) {
+      const e = err as Error & { code?: string };
+      push(e.name === 'TimeoutError' || e.name === 'AbortError' ? t('analysis_timeout') : t(friendlyError(e.code)));
+    } finally {
+      setAnalyzing(null);
+    }
+  };
+
   if (items === null) return <Spinner label={t('loading')} />;
+
+  const rich = items.filter((s) => s.item);
+  const textOnly = items.filter((s) => !s.item);
 
   return (
     <div>
@@ -52,9 +78,33 @@ export default function Saved() {
         </div>
       </div>
 
-      {items.length ? (
+      {rich.length ? (
+        <div className="creative-grid" style={{ marginBottom: textOnly.length ? 22 : 0 }}>
+          {rich.map((s) => {
+            const it = s.item as MediaItem;
+            return (
+              <CreativeCard
+                key={s.id}
+                item={it}
+                saved
+                onSave={() => setConfirm(s)}
+                onOpen={() => setViewer(it)}
+                onAnalyze={() => analyze(it)}
+                analyzing={analyzing === it.id}
+                runningLabel={it.runningDays ? t('running_days', { n: String(it.runningDays) }) : undefined}
+                analyzingLabel={t('analyzing')}
+                analyzeLabel={t('analyze')}
+                openLabel={t('open_source')}
+                saveLabel={t('remove')}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+
+      {textOnly.length ? (
         <div className="saved-list">
-          {items.map((s) => (
+          {textOnly.map((s) => (
             <div className="saved-row" key={s.id}>
               <span className="state-ico" style={{ width: 38, height: 38, borderRadius: 11, flexShrink: 0 }}>
                 <IconBookmark size={17} />
@@ -70,6 +120,7 @@ export default function Saved() {
                   {s.savedAt ? (
                     <span>· {new Date(s.savedAt).toLocaleDateString()}</span>
                   ) : null}
+                  {s.source ? <span className="saved-legacy">· {t('saved_text_only')}</span> : null}
                 </div>
               </div>
               <button className="save-btn" onClick={() => setConfirm(s)} aria-label={t('remove')} title={t('remove')}>
@@ -78,7 +129,9 @@ export default function Saved() {
             </div>
           ))}
         </div>
-      ) : (
+      ) : null}
+
+      {!items.length ? (
         <div className="state-panel">
           <span className="state-ico"><IconInbox size={21} /></span>
           <p className="state-title">{t('empty_saved')}</p>
@@ -86,7 +139,23 @@ export default function Saved() {
             <a className="abtn abtn-primary" href="/app/spy">{t('nav_spy')}</a>
           </div>
         </div>
-      )}
+      ) : null}
+
+      {viewer ? (
+        <AdViewer item={viewer} onClose={() => setViewer(null)} onAnalyze={() => analyze(viewer)} analyzing={analyzing === viewer.id} />
+      ) : null}
+
+      {report ? (
+        <AnalysisModal
+          key={report.item.id}
+          item={report.item}
+          result={report.result}
+          onClose={() => setReport(null)}
+          onRetry={() => analyze(report.item)}
+          retrying={analyzing === report.item.id}
+          onSaved={() => push(t('save_ok'))}
+        />
+      ) : null}
 
       {confirm ? (
         <Modal onClose={() => setConfirm(null)}>

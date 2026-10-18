@@ -100,10 +100,54 @@ export interface NimRun {
 export async function nimGenerate(
   env: Env,
   messages: ChatMessage[],
-  opts?: { maxTokens?: number; temperature?: number; rpmSoftLimit?: number; timeoutMs?: number },
+  opts?: { maxTokens?: number; temperature?: number; rpmSoftLimit?: number; timeoutMs?: number; budgetMs?: number },
+): Promise<NimRun> {
+  const run = await nimOnly(env, messages, opts);
+  if (run.text) return run;
+  // NIM down / rate-limited / out of budget → Cloudflare Workers AI answers instead of
+  // the user getting a fake local heuristic. Text-only (image parts are dropped).
+  const fb = await workersAiGenerate(env, messages, opts);
+  return fb ?? run;
+}
+
+const CF_TEXT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+const CF_RESERVE_MS = 20_000; // time kept back for the Workers AI fallback
+
+async function workersAiGenerate(
+  env: Env,
+  messages: ChatMessage[],
+  opts?: { maxTokens?: number; temperature?: number },
+): Promise<NimRun | null> {
+  if (!env.AI) return null;
+  const flat = messages.map((m) => ({
+    role: m.role,
+    content: typeof m.content === 'string' ? m.content : m.content.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n'),
+  }));
+  try {
+    const t0 = Date.now();
+    const out = (await env.AI.run(CF_TEXT_MODEL, {
+      messages: flat,
+      max_tokens: Math.min(opts?.maxTokens ?? 1800, 3000),
+      temperature: opts?.temperature ?? 0.4,
+    })) as { response?: unknown };
+    const text = typeof out?.response === 'string' ? out.response : out?.response ? JSON.stringify(out.response) : '';
+    console.log(`cf-ai ${text ? 'ok' : 'empty'} ${Date.now() - t0}ms head=${text.slice(0, 160)}`);
+    return text.trim() ? { text: text.trim(), judgedBy: 'nvidia_ai', modelUsed: CF_TEXT_MODEL } : null;
+  } catch (e) {
+    console.log(`cf-ai fail ${(e as Error).message}`.slice(0, 200));
+    return null;
+  }
+}
+
+async function nimOnly(
+  env: Env,
+  messages: ChatMessage[],
+  opts?: { maxTokens?: number; temperature?: number; rpmSoftLimit?: number; timeoutMs?: number; budgetMs?: number },
 ): Promise<NimRun> {
   const keys = keyList(env);
   if (!keys.length) return { text: null, judgedBy: 'none', error: 'NO_NIM_KEYS' };
+  // total wall-clock for the NIM chain; whatever is left past it goes to the fallback
+  const until = Date.now() + Math.max(8_000, (opts?.budgetMs ?? 75_000) - (env.AI ? CF_RESERVE_MS : 0));
 
   // image parts → only multimodal models can serve the request
   const wantsVision = messages.some(
@@ -118,6 +162,11 @@ export async function nimGenerate(
     if (st.trippedModels.includes(model)) continue;
     for (let i = 0; i < keys.length; i++) {
       if (st.trippedKeys.includes(i)) continue;
+      const remaining = until - Date.now();
+      if (remaining < 5_000) {
+        await saveState(env, st);
+        return { text: null, judgedBy: 'none', error: 'NIM_BUDGET' };
+      }
       if (st.rpmCount >= rpmLimit) {
         await saveState(env, st);
         return { text: null, judgedBy: 'none', error: 'NIM_RPM_COOLDOWN' };
@@ -138,7 +187,7 @@ export async function nimGenerate(
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keys[i]}` },
           body: JSON.stringify(payload),
           // never let a slow/hung NVIDIA call block the user request chain
-          signal: AbortSignal.timeout(opts?.timeoutMs ?? 45_000),
+          signal: AbortSignal.timeout(Math.min(opts?.timeoutMs ?? 45_000, remaining)),
         });
         const ms = Date.now() - t0;
 

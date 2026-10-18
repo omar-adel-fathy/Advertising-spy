@@ -464,6 +464,19 @@ export const DICT: Record<string, Pair> = {
   spy_intent_track: { en: 'Accounts', ar: 'حسابات' },
   spy_go: { en: 'Search', ar: 'بحث' },
   spy_intent: { en: 'Search mode', ar: 'نوع البحث' },
+  analysis_title: { en: 'Ad analysis', ar: 'تحليل الإعلان' },
+  hook_label: { en: 'Hook', ar: 'الهوك' },
+  copy: { en: 'Copy', ar: 'انسخ' },
+  ai_down_title: { en: "The AI couldn't be reached — no analysis was made", ar: 'الـ AI مردّش — مفيش تحليل اتعمل' },
+  ai_down_hint: {
+    en: "Rather than show you made-up scores, we're showing nothing. Retry in a few seconds.",
+    ar: 'بدل ما نوريك أرقام متألفة، مش هنعرض حاجة. جرّب تاني كمان ثواني.',
+  },
+  remix_again: { en: 'Remix again', ar: 'ريمكس تاني' },
+  remix_for_brand_hint: {
+    en: "Keeps this ad's proven structure and rewrites it for your brand profile — your profile stays untouched.",
+    ar: 'بياخد هيكل الإعلان ده المجرّب ويكتبه من جديد لبراندك — ملف البراند بتاعك مش بيتغيّر.',
+  },
   apply_to_brand: { en: 'Apply to my brand', ar: 'طبّقه على براندي' },
   apply_to_brand_ok: { en: 'Applied to your brand profile.', ar: 'انطبّق على ملف البراند بتاعك.' },
   apply_to_brand_hint: {

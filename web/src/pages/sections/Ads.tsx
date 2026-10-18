@@ -1,11 +1,12 @@
 // Ads — curated feed of admin-approved harvested ads. Browsing-first:
 // real filters from the API, the same creative grid as Spy, quiet harvest action.
 import React, { useEffect, useState } from 'react';
-import { api, friendlyError, MediaItem } from '../../api';
+import { api, AnalysisResult, friendlyError, MediaItem } from '../../api';
 import { useLang } from '../../i18n';
-import { Modal, Spinner, useToast } from '../../ui';
-import AnalysisReport from '../../components/AnalysisReport';
+import { useToast } from '../../ui';
+import { AnalysisModal } from '../../components/AnalysisReport';
 import CreativeCard from '../../components/CreativeCard';
+import AdViewer from '../../components/AdViewer';
 import { APP_PLATFORMS } from '../../lib/platforms';
 import { IconInbox, IconZap, IconAlert } from '../../icons';
 
@@ -19,8 +20,10 @@ export default function Ads() {
   const [loadBusy, setLoadBusy] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [harvestBusy, setHarvestBusy] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [reportData, setReportData] = useState<Parameters<typeof AnalysisReport>[0]['result'] | null>(null);
+  // id of the ad being analyzed — only that card spins, not the whole grid
+  const [analyzing, setAnalyzing] = useState<string | null>(null);
+  const [report, setReport] = useState<{ item: MediaItem; result: AnalysisResult } | null>(null);
+  const [viewer, setViewer] = useState<MediaItem | null>(null);
   const [, push] = useToast();
 
   const load = async () => {
@@ -62,14 +65,17 @@ export default function Ads() {
   };
 
   const analyze = async (item: MediaItem) => {
-    setAnalyzing(true);
+    if (analyzing) return;
+    setAnalyzing(item.id);
     try {
       const r = await api.analyzeScript({ text: item.caption || item.title, lang, item });
-      setReportData(r.result);
+      setViewer(null);
+      setReport({ item, result: r.result });
     } catch (err) {
-      push(t(friendlyError((err as Error & { code?: string }).code)));
+      const e = err as Error & { code?: string };
+      push(e.name === 'TimeoutError' || e.name === 'AbortError' ? t('analysis_timeout') : t(friendlyError(e.code)));
     } finally {
-      setAnalyzing(false);
+      setAnalyzing(null);
     }
   };
 
@@ -136,7 +142,8 @@ export default function Ads() {
               inReview={it.status === 'pending'}
               labelReview={t('ads_in_review')}
               onAnalyze={() => analyze(it)}
-              analyzing={analyzing}
+              onOpen={() => setViewer(it)}
+              analyzing={analyzing === it.id}
               analyzingLabel={t('analyzing')}
               analyzeLabel={t('analyze')}
               openLabel={t('open_source')}
@@ -151,10 +158,17 @@ export default function Ads() {
         </div>
       ) : null}
 
-      {reportData ? (
-        <Modal onClose={() => setReportData(null)}>
-          <AnalysisReport result={reportData} itemText={reportData ? '' : undefined} />
-        </Modal>
+      {viewer ? <AdViewer item={viewer} onClose={() => setViewer(null)} onAnalyze={() => analyze(viewer)} analyzing={analyzing === viewer.id} /> : null}
+      {report ? (
+        <AnalysisModal
+          key={report.item.id}
+          item={report.item}
+          result={report.result}
+          onClose={() => setReport(null)}
+          onRetry={() => analyze(report.item)}
+          retrying={analyzing === report.item.id}
+          onSaved={() => push(t('save_ok'))}
+        />
       ) : null}
     </div>
   );

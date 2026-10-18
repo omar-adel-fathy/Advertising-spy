@@ -318,9 +318,13 @@ export default function Agent() {
       colors: rep.applyToBrand.colors ?? patch.colors,
       keywords: rep.applyToBrand.keywords?.length ? rep.applyToBrand.keywords : patch.keywords,
     };
-    const current = await api.brandGet();
-    await applyKit(merged, current.brand);
-    push(t('apply_to_brand_ok'));
+    try {
+      const current = await api.brandGet();
+      await applyKit(merged, current.brand);
+      push(t('apply_to_brand_ok'));
+    } catch (err) {
+      push(t(friendlyError((err as Error & { code?: string }).code)));
+    }
   };
 
   // ------------------------------------------------------------ history

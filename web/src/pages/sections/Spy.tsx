@@ -5,12 +5,14 @@
 // the landing hand-off (?q=&mode=direct|ai|track&run=1) and daily limits.
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, friendlyError, MediaItem } from '../../api';
+import { api, AnalysisResult, friendlyError, MediaItem, Advertiser } from '../../api';
 import { useLang } from '../../i18n';
 import { Modal, Spinner, useToast } from '../../ui';
 import { APP_PLATFORMS, PlatformTag } from '../../lib/platforms';
-import AnalysisReport from '../../components/AnalysisReport';
+import { AnalysisModal } from '../../components/AnalysisReport';
 import CreativeCard from '../../components/CreativeCard';
+import AdViewer from '../../components/AdViewer';
+import { shortNum } from '../../ui';
 import {
   IconSearch, IconExternal, IconClock, IconAlert, IconInbox, IconClose,
   IconArrowUpRight, IconZap, IconBookmark, IconRadar,
@@ -18,17 +20,26 @@ import {
 
 const PLATFORMS = APP_PLATFORMS;
 
-const EXAMPLES = ['nike.com', '@sennheiser', '#skincare', 'running shoes'];
+const EXAMPLES = ['nike', '@sennheiser', '#skincare', 'running shoes'];
+
+// Ad Library countries offered in the picker (ALL = worldwide, like Meta's default)
+const COUNTRIES = ['ALL', 'EG', 'SA', 'AE', 'KW', 'QA', 'BH', 'OM', 'JO', 'MA', 'DZ', 'TN', 'IQ', 'LB', 'US', 'GB', 'CA', 'AU', 'FR', 'DE', 'TR', 'IN'];
+const COUNTRY_KEY = 'adspyer_country';
 
 interface ProfileHit {
   platform: string;
   handle: string;
   url: string;
+  pageId?: string;
+  avatar?: string;
 }
 
 interface RecentEntry {
   q: string;
   platform: string;
+  /** Meta: the advertiser page that was picked (re-runs skip the picker) */
+  pageId?: string;
+  igUsername?: string;
 }
 const RECENT_KEY = 'adspyer_recent_searches';
 function loadRecent(): RecentEntry[] {
@@ -50,6 +61,15 @@ function pushRecent(entry: RecentEntry): RecentEntry[] {
   return next;
 }
 
+function countryName(code: string, lang: string, allLabel: string): string {
+  if (code === 'ALL') return allLabel;
+  try {
+    return new Intl.DisplayNames([lang], { type: 'region' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 type SortKey = 'recent' | 'views' | 'likes';
 
 export default function Spy() {
@@ -64,8 +84,7 @@ export default function Spy() {
   const [error, setError] = useState<string | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [analyzing, setAnalyzing] = useState<string | null>(null);
-  const [report, setReport] = useState<{ id: string; text: string } | null>(null);
-  const [reportData, setReportData] = useState<Parameters<typeof AnalysisReport>[0]['result'] | null>(null);
+  const [report, setReport] = useState<{ item: MediaItem; result: AnalysisResult } | null>(null);
   const [sort, setSort] = useState<SortKey>('recent');
   const [typeFilter, setTypeFilter] = useState<'all' | 'video' | 'image'>('all');
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
@@ -73,11 +92,87 @@ export default function Spy() {
   // one search bar, one button: the intent chips choose ads vs accounts
   const [intent, setIntent] = useState<'ads' | 'track'>('ads');
   const [pickHint, setPickHint] = useState(false);
+  const [country, setCountry] = useState<string>(() => localStorage.getItem(COUNTRY_KEY) || 'ALL');
+  // Meta advertiser-first flow: search -> pick the page -> that page's ads (+ its organic IG posts)
+  const [advertisers, setAdvertisers] = useState<Advertiser[] | null>(null);
+  const [advBusy, setAdvBusy] = useState(false);
+  const [picked, setPicked] = useState<{ pageId: string; name: string; avatar?: string; igUsername?: string; likes?: number } | null>(null);
+  const [tab, setTab] = useState<'paid' | 'organic'>('paid');
+  const [organic, setOrganic] = useState<MediaItem[] | null>(null);
+  const [organicBusy, setOrganicBusy] = useState(false);
+  const [viewer, setViewer] = useState<MediaItem | null>(null);
   const [, push] = useToast();
 
-  const searched = items !== null || hits !== null || error !== null;
+  useEffect(() => {
+    try {
+      localStorage.setItem(COUNTRY_KEY, country);
+    } catch {
+      /* convenience only */
+    }
+  }, [country]);
 
-  const run = async (q?: string, plat?: string): Promise<MediaItem[]> => {
+  const searched = items !== null || hits !== null || error !== null || advertisers !== null;
+
+  const resetResults = () => {
+    setItems(null);
+    setHits(null);
+    setError(null);
+    setAdvertisers(null);
+    setPicked(null);
+    setOrganic(null);
+    setTab('paid');
+  };
+
+  /** Step 1 (Meta): which advertiser page? Falls back to keyword search when nothing resolves. */
+  const findAdvertisers = async (q?: string, auto = false): Promise<MediaItem[]> => {
+    const target = (q ?? query).trim().replace(/^@/, '');
+    if (!target) return [];
+    resetResults();
+    setAdvBusy(true);
+    try {
+      const r = await api.spyAdvertisers(target, country);
+      if (!r.items.length) {
+        push(t('adv_none'));
+        return await run(target, 'meta');
+      }
+      if (auto) return await pickAdvertiser(r.items[0], target);
+      setAdvertisers(r.items);
+      return [];
+    } catch {
+      // resolver down -> the keyword search still works
+      return await run(target, 'meta');
+    } finally {
+      setAdvBusy(false);
+    }
+  };
+
+  /** Step 2 (Meta): the picked page's ads only — exactly what the Ad Library shows. */
+  const pickAdvertiser = async (a: { pageId: string; name: string; avatar?: string; igUsername?: string; likes?: number }, q?: string) => {
+    setPicked(a);
+    setTab('paid');
+    setOrganic(null);
+    setAdvertisers(null);
+    setHits(null);
+    return run(q ?? a.name, 'meta', { pageId: a.pageId, igUsername: a.igUsername });
+  };
+
+  const loadOrganic = async () => {
+    setTab('organic');
+    if (organic !== null || !picked?.igUsername) return;
+    setOrganicBusy(true);
+    try {
+      const r = await api.spyLookup('instagram', `@${picked.igUsername}`);
+      setOrganic(r.items);
+      setRemaining(r.remainingToday);
+    } catch (err) {
+      push(t(friendlyError((err as Error & { code?: string }).code)));
+      setOrganic([]);
+    } finally {
+      setOrganicBusy(false);
+    }
+  };
+
+  const run = async (q?: string, plat?: string, opts?: { pageId?: string; igUsername?: string }): Promise<MediaItem[]> => {
     const target = (q ?? query).trim();
     if (!target) return [];
     const p = plat ?? platform;
@@ -88,10 +183,10 @@ export default function Spy() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.spyLookup(p, target);
+      const r = await api.spyLookup(p, target, p === 'meta' ? { pageId: opts?.pageId, country } : undefined);
       setItems(r.items);
       setRemaining(r.remainingToday);
-      setRecent(pushRecent({ q: target, platform: p }));
+      setRecent(pushRecent({ q: target, platform: p, ...(opts?.pageId ? { pageId: opts.pageId, igUsername: opts.igUsername } : {}) }));
       if (!r.items.length) push(t('empty_spy'));
       return r.items;
     } catch (err) {
@@ -103,15 +198,25 @@ export default function Spy() {
     }
   };
 
+  /** Recents / examples: Meta queries go through the advertiser picker unless a page is already known. */
+  const search = (q: string, plat: string, pageId?: string, igUsername?: string) => {
+    if (plat === 'meta' && pageId) return pickAdvertiser({ pageId, name: q, igUsername }, q);
+    if (plat === 'meta') return findAdvertisers(q);
+    resetResults();
+    return run(q, plat);
+  };
+
   const analyze = async (item: MediaItem) => {
+    if (analyzing) return;
     setAnalyzing(item.id);
     try {
       const r = await api.analyzeScript({ text: item.caption || item.title, lang, item });
-      setReport({ id: item.id, text: item.caption || item.title });
-      setReportData(r.result);
+      setViewer(null);
+      setReport({ item, result: r.result });
       setRemaining(r.remainingToday);
     } catch (err) {
-      push(t(friendlyError((err as Error & { code?: string }).code)));
+      const e = err as Error & { code?: string };
+      push(e.name === 'TimeoutError' || e.name === 'AbortError' ? t('analysis_timeout') : t(friendlyError(e.code)));
     } finally {
       setAnalyzing(null);
     }
@@ -142,6 +247,8 @@ export default function Spy() {
         text: (item.caption || item.title || '').slice(0, 300),
         source: item.source,
         author: item.author,
+        // the whole creative, so Saved can show + play + download it later
+        item: { ...item, caption: (item.caption || '').slice(0, 2000) },
       });
       setSavedIds((prev) => new Set(prev).add(item.id));
       push(t('save_ok'));
@@ -169,7 +276,8 @@ export default function Spy() {
     (async () => {
       if (mode0 === 'track') await track(q0, plat);
       else if (run0 === '1') {
-        const got = await run(q0, plat);
+        // auto flows cannot wait for a pick: take the top advertiser match
+        const got = plat === 'meta' ? await findAdvertisers(q0, true) : await run(q0, plat);
         if (mode0 === 'ai' && got.length) await analyze(got[0]);
       }
     })();
@@ -177,17 +285,18 @@ export default function Spy() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const shown = tab === 'organic' && picked ? organic : items;
   const visible = useMemo(() => {
-    let arr = items ?? [];
+    let arr = shown ?? [];
     if (typeFilter !== 'all') arr = arr.filter((x) => x.type === typeFilter);
     if (sort === 'views') arr = [...arr].sort((a, b) => b.metrics.views - a.metrics.views);
     else if (sort === 'likes') arr = [...arr].sort((a, b) => b.metrics.likes - a.metrics.likes);
     return arr;
-  }, [items, sort, typeFilter]);
+  }, [shown, sort, typeFilter]);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || tracking || !query.trim()) return;
+    if (busy || tracking || advBusy || !query.trim()) return;
     // one button, one submit — the intent chips decide what runs
     if (!intent) {
       setPickHint(true);
@@ -203,8 +312,15 @@ export default function Spy() {
       setPickHint(true);
       return;
     }
+    if (intent === 'ads' && platform === 'meta') {
+      void findAdvertisers();
+      return;
+    }
+    if (intent === 'ads') resetResults();
     void (intent === 'ads' ? run() : track());
   };
+
+  const busyAny = busy || tracking || advBusy;
 
   return (
     <div>
@@ -224,13 +340,13 @@ export default function Spy() {
             placeholder={t('spy_placeholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            disabled={busy}
+            disabled={busyAny}
             dir="auto"
             autoComplete="off"
             enterKeyHint="search"
           />
           {query ? (
-            <button type="button" className="composer-clear" aria-label={t('recent_clear')} onClick={() => { setQuery(''); setItems(null); setHits(null); setError(null); }}>
+            <button type="button" className="composer-clear" aria-label={t('recent_clear')} onClick={() => { setQuery(''); resetResults(); }}>
               <IconClose size={15} />
             </button>
           ) : null}
@@ -246,7 +362,7 @@ export default function Spy() {
                   type="button"
                   className={platform === p.key ? 'on' : ''}
                   onClick={() => { setPlatform(p.key); setPickHint(false); }}
-                  disabled={busy || tracking}
+                  disabled={busyAny}
                   aria-pressed={platform === p.key}
                 >
                   {Mark ? <Mark size={13} /> : null}
@@ -255,6 +371,16 @@ export default function Spy() {
               );
             })}
           </div>
+          {platform === 'meta' ? (
+            <label className="country-pick" title={t('country')}>
+              <span className="sr-only">{t('country')}</span>
+              <select className="aselect" value={country} onChange={(e) => setCountry(e.target.value)} disabled={busyAny}>
+                {COUNTRIES.map((cc) => (
+                  <option key={cc} value={cc}>{countryName(cc, lang, t('country_all'))}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <span className="spacer" />
           {pickHint && !platform ? (
             <span className="pick-hint" role="status">{t('spy_pick_platform')}</span>
@@ -267,20 +393,20 @@ export default function Spy() {
               {t('spy_intent_track')}
             </button>
           </div>
-          <button className="abtn abtn-primary abtn-lg" type="submit" disabled={busy || tracking || !query.trim()}>
-            {busy || tracking ? <span className="bspin" /> : <IconSearch size={17} />}
-            {busy || tracking ? t('loading') : t('spy_go')}
+          <button className="abtn abtn-primary abtn-lg" type="submit" disabled={busyAny || !query.trim()}>
+            {busyAny ? <span className="bspin" /> : <IconSearch size={17} />}
+            {busyAny ? t('loading') : t('spy_go')}
           </button>
         </div>
       </form>
 
       {/* ---- first-use: examples + the user's own recent searches ---- */}
-      {!searched && !busy && !tracking ? (
+      {!searched && !busyAny ? (
         <>
           <div className="try-row" style={{ justifyContent: 'center' }}>
             <span className="try-label">{t('try_examples')}:</span>
             {EXAMPLES.map((ex) => (
-              <button key={ex} type="button" className="try-chip" onClick={() => { setQuery(ex); run(ex); }}>
+              <button key={ex} type="button" className="try-chip" onClick={() => { setQuery(ex); search(ex, platform || 'meta'); }}>
                 {ex}
               </button>
             ))}
@@ -303,7 +429,7 @@ export default function Spy() {
                     onClick={() => {
                       setQuery(r.q);
                       if (r.platform) setPlatform(r.platform);
-                      run(r.q, r.platform || undefined);
+                      search(r.q, r.platform || platform || 'meta', r.pageId, r.igUsername);
                     }}
                   >
                     <IconClock size={15} />
@@ -338,8 +464,42 @@ export default function Spy() {
         </>
       ) : null}
 
+      {/* ---- Meta step 1: pick the advertiser (the Ad Library suggestion list) ---- */}
+      {advBusy ? <div className="center-page"><Spinner label={t('adv_pick_title')} /></div> : null}
+      {advertisers && advertisers.length && !advBusy ? (
+        <section className="found-panel adv-panel">
+          <h4 className="found-head">
+            <IconRadar size={16} />
+            {t('adv_pick_title')} <span className="count">({advertisers.length})</span>
+          </h4>
+          <p className="adv-hint">{t('adv_pick_hint')}</p>
+          <div className="adv-grid">
+            {advertisers.map((a) => (
+              <button key={a.pageId} type="button" className="adv-row" onClick={() => pickAdvertiser(a)}>
+                {a.avatar ? <img src={a.avatar} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <span className="adv-ph">{a.name.slice(0, 2)}</span>}
+                <span className="adv-meta">
+                  <span className="adv-name">
+                    {a.name}
+                    {a.verified ? <span className="adv-verified" aria-label="verified">✓</span> : null}
+                  </span>
+                  <span className="adv-sub">
+                    {[a.category, a.likes ? t('adv_likes', { n: shortNum(a.likes) }) : '', a.igUsername ? t('adv_ig', { h: a.igUsername, n: shortNum(a.igFollowers) }) : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </span>
+                <IconArrowUpRight size={15} className="recent-go" />
+              </button>
+            ))}
+          </div>
+          <button type="button" className="abtn abtn-sm abtn-ghost adv-keyword" onClick={() => { setAdvertisers(null); run(query, 'meta'); }}>
+            {t('adv_keyword_instead', { q: query.trim() })}
+          </button>
+        </section>
+      ) : null}
+
       {/* ---- searching: skeletons ---- */}
-      {busy ? (
+      {busy || (organicBusy && tab === 'organic') ? (
         <div className="creative-grid" style={{ marginTop: 30 }} aria-hidden="true">
           {Array.from({ length: 8 }, (_, i) => (
             <div className="sk-creative" key={i}>
@@ -385,6 +545,7 @@ export default function Spy() {
           <div className="found-grid">
             {hits.map((h, i) => (
               <div className="found-row" key={`${h.platform}:${h.handle}:${i}`}>
+                {h.avatar ? <img className="found-avatar" src={h.avatar} alt="" referrerPolicy="no-referrer" loading="lazy" /> : null}
                 <PlatformTag source={h.platform} />
                 <span className="found-meta">
                   <span className="found-handle">@{h.handle.replace(/^@+/, '')}</span>
@@ -396,6 +557,12 @@ export default function Spy() {
                   <button
                     className="abtn abtn-sm abtn-primary"
                     onClick={() => {
+                      if (h.platform === 'meta' && h.pageId) {
+                        setPlatform('meta');
+                        setQuery(h.handle);
+                        pickAdvertiser({ pageId: h.pageId, name: h.handle, avatar: h.avatar });
+                        return;
+                      }
                       // scoop on the account's OWN platform, not whatever is selected
                       const plat = PLATFORMS.some((p) => p.key === h.platform) ? h.platform : platform;
                       setPlatform(plat);
@@ -413,12 +580,30 @@ export default function Spy() {
       ) : null}
 
       {/* ---- results ---- */}
-      {items && items.length ? (
+      {picked && items !== null && !busy ? (
+        <div className="adv-picked">
+          {picked.avatar ? <img src={picked.avatar} alt="" referrerPolicy="no-referrer" /> : <span className="adv-ph">{picked.name.slice(0, 2)}</span>}
+          <span className="adv-name">{picked.name}</span>
+          <div className="seg seg-mini" role="tablist">
+            <button type="button" role="tab" className={tab === 'paid' ? 'on' : ''} aria-selected={tab === 'paid'} onClick={() => setTab('paid')}>
+              {t('tab_paid')} {items ? `(${items.length})` : ''}
+            </button>
+            <button type="button" role="tab" className={tab === 'organic' ? 'on' : ''} aria-selected={tab === 'organic'} onClick={loadOrganic} disabled={!picked.igUsername} title={picked.igUsername ? `@${picked.igUsername}` : t('organic_no_ig')}>
+              {t('tab_organic')} {organic ? `(${organic.length})` : ''}
+            </button>
+          </div>
+          <span className="spacer" />
+          <button type="button" className="abtn abtn-sm abtn-ghost" onClick={() => findAdvertisers(query)}>{t('adv_change')}</button>
+        </div>
+      ) : null}
+
+      {shown && shown.length && !(organicBusy && tab === 'organic') ? (
         <>
           <div className="results-head">
             <span className="results-q">“{query.trim()}”</span>
             <span className="results-meta">
-              · {PLATFORMS.find((p) => p.key === platform)?.label ?? platform} · {t('results_count', { n: String(visible.length) })}
+              · {tab === 'organic' && picked ? 'Instagram' : PLATFORMS.find((p) => p.key === platform)?.label ?? platform}
+              {platform === 'meta' && tab === 'paid' ? ` · ${countryName(country, lang, t('country_all'))}` : ''} · {t('results_count', { n: String(visible.length) })}
             </span>
             <span className="spacer" />
             {remaining !== null ? (
@@ -450,6 +635,8 @@ export default function Spy() {
                   saved={savedIds.has(it.id)}
                   onSave={() => save(it)}
                   onAnalyze={() => analyze(it)}
+                  onOpen={() => setViewer(it)}
+                  runningLabel={it.runningDays ? t('running_days', { n: String(it.runningDays) }) : undefined}
                   analyzing={analyzing === it.id}
                   analyzingLabel={t('analyzing')}
                   analyzeLabel={t('analyze')}
@@ -466,7 +653,7 @@ export default function Spy() {
             </div>
           )}
         </>
-      ) : items && !items.length && !busy ? (
+      ) : shown && !shown.length && !busy && !organicBusy ? (
         <div className="state-panel">
           <span className="state-ico"><IconInbox size={21} /></span>
           <p className="state-title">{t('state_empty_title')}</p>
@@ -474,15 +661,27 @@ export default function Spy() {
         </div>
       ) : null}
 
-      {reportData && report ? (
-        <Modal onClose={() => { setReport(null); setReportData(null); }}>
-          <AnalysisReport
-            key={report.id}
-            result={reportData}
-            itemText={report.text}
-            onSaved={() => push(t('save_ok'))}
-          />
-        </Modal>
+      {viewer ? (
+        <AdViewer
+          item={viewer}
+          onClose={() => setViewer(null)}
+          onAnalyze={() => analyze(viewer)}
+          analyzing={analyzing === viewer.id}
+          onSave={() => save(viewer)}
+          saved={savedIds.has(viewer.id)}
+        />
+      ) : null}
+
+      {report ? (
+        <AnalysisModal
+          key={report.item.id}
+          item={report.item}
+          result={report.result}
+          onClose={() => setReport(null)}
+          onRetry={() => analyze(report.item)}
+          retrying={analyzing === report.item.id}
+          onSaved={() => push(t('save_ok'))}
+        />
       ) : null}
     </div>
   );

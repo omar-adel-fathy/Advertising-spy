@@ -31,7 +31,14 @@ account.post('/saved', async (c) => {
   if (!user) return jsonError('UNAUTHORIZED', 401);
   const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   payload.savedAt = new Date().toISOString();
-  await c.env.DB.prepare('INSERT INTO saved_hooks (user_id, payload) VALUES (?1, ?2)').bind(user.id, JSON.stringify(payload)).run();
+  // saves now carry the whole creative (media URLs, metrics…) so Saved can show it — bound the row size
+  let json = JSON.stringify(payload);
+  if (json.length > 24_000) {
+    delete payload.item;
+    json = JSON.stringify(payload);
+  }
+  if (json.length > 24_000) return jsonError('TOO_LARGE', 413);
+  await c.env.DB.prepare('INSERT INTO saved_hooks (user_id, payload) VALUES (?1, ?2)').bind(user.id, json).run();
   return c.json({ ok: true });
 });
 
