@@ -211,7 +211,7 @@ export const api = {
       judgedBy?: string;
       aiError?: string;
       remainingToday: number;
-      data?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean };
+      data?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean; livePulled?: number; liveQueries?: string[]; liveError?: string };
     }>('/agent/run', { method: 'POST', body: JSON.stringify(body) }),
 
   brandkitGenerate: (body: {

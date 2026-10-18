@@ -41,6 +41,9 @@ yarn-error.*
 /live-*.png
 /landing.png
 
+# Google OAuth downloaded client-secret files — NEVER commit
+client_secret_*.json
+
 # local AI/tooling state
 .claude/
 .onspace/

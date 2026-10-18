@@ -1393,34 +1393,20 @@ html[lang='ar'] .app-shell { font-family: var(--font-ar); }
   color: var(--atext-faint);
 }
 
-/* phases */
-.agent-phases { gap: 0; min-width: 250px; }
-.agent-phase {
+/* thinking indicator — one honest "working" line, no fake step theater */
+.agent-thinking {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 2px;
-  font-size: 13px;
-  color: var(--atext-faint);
-  transition: color 0.2s ease;
+  gap: 10px;
+  color: var(--atext-dim);
+  font-size: 13.5px;
 }
-.agent-phase.active { color: var(--atext); font-weight: 600; }
-.agent-phase.done { color: var(--atext-dim); }
-.agent-phase-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 2px solid currentColor;
+.agent-thinking .bspin {
+  width: 15px;
+  height: 15px;
+  border-width: 2px;
   flex-shrink: 0;
 }
-.agent-phase.active .agent-phase-dot { background: var(--aaccent); border-color: var(--aaccent); }
-.agent-phase.done .agent-phase-dot { background: currentColor; }
-.agent-phase-check { margin-inline-start: auto; font-size: 11px; opacity: 0; transition: opacity 0.2s ease; }
-.agent-phase.done .agent-phase-check { opacity: 1; color: var(--aok, #16a34a); }
-.agent-phase.done { gap: 4px; }
-.agent-phase.done > span:first-of-type { flex: 1; }
-.agent-phase.active > span:first-of-type { flex: 1; }
-.agent-phase .bspin { margin-inline-start: auto; }
 
 /* report body */
 .agent-plan { display: grid; gap: 12px; }

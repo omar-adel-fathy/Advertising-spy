@@ -8,12 +8,16 @@
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // Worker must run FIRST on every request — otherwise the edge serves cached
+    // index.html for browser Navigations to missing paths (e.g. /api/auth/google/*)
+    // and the SPF/cloudflare SPA fallback breaks the Google OAuth redirect chain.
+    "run_worker_first": true
   },
   "observability": { "enabled": true },
   "vars": {
     // Public URL of the deployment (leave "auto" to use the x-forwarded host of the request)
-    "SITE_URL": "auto",
+    "SITE_URL": "https://adspyer.adspy.workers.dev",
     // Apify actor per platform — verify IDs at apify.com/store, adjust freely
     "APIFY_ACTOR_TIKTOK": "clockworks/tiktok-scraper",
     "APIFY_ACTOR_INSTAGRAM": "apify/instagram-scraper",

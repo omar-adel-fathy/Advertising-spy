@@ -15,8 +15,6 @@ import {
   IconCopy, IconPrint, IconRadar, IconInbox, IconSpark, IconZap,
 } from '../../icons';
 
-type Phase = 'idle' | 'competitors' | 'data' | 'analyze' | 'plan' | 'done';
-
 interface Turn {
   role: 'user' | 'assistant';
   text?: string;
@@ -25,7 +23,7 @@ interface Turn {
   aiError?: string;
   /** attachment names carried by a user turn */
   files?: string[];
-  meta?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean };
+  meta?: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean; livePulled?: number; liveQueries?: string[]; liveError?: string };
 }
 
 interface Attachment {
@@ -40,13 +38,6 @@ interface Attachment {
   reading?: boolean;
 }
 
-const PHASES: { key: Phase; labelKey: string }[] = [
-  { key: 'competitors', labelKey: 'agent_step_competitors' },
-  { key: 'data', labelKey: 'agent_step_data' },
-  { key: 'analyze', labelKey: 'agent_step_analyze' },
-  { key: 'plan', labelKey: 'agent_step_plan' },
-];
-
 const SUGGEST_ICONS = [IconRadar, IconInbox, IconSpark, IconZap];
 
 export default function Agent() {
@@ -57,7 +48,8 @@ export default function Agent() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'chat' | 'report'>('report');
-  const [phase, setPhase] = useState<Phase>('idle');
+  const [busy, setBusy] = useState(false);
+  const [greetName, setGreetName] = useState('');
   const [files, setFiles] = useState<Attachment[]>([]);
   const [listening, setListening] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
@@ -71,14 +63,19 @@ export default function Agent() {
     const raw = (me?.user.name || me?.user.email || '').trim();
     return raw.split(/[\s@._-]+/)[0] || '';
   };
-  const started = turns.length > 0 || (phase !== 'idle' && phase !== 'done');
-  const busy = phase !== 'idle' && phase !== 'done';
+  const started = turns.length > 0 || busy;
   /** a file is still being read in the browser — sending now would ship empty text */
   const parsing = files.some((f) => f.reading);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns, phase]);
+  }, [turns, busy]);
+
+  // the greeting speaks to the BUSINESS, not the personal Google account —
+  // the brand name wins once the user has named their company
+  useEffect(() => {
+    api.brandGet().then((r) => setGreetName((r.brand?.name ?? '').trim())).catch(() => undefined);
+  }, [replies]);
 
   // ------------------------------------------------------------ attachments
   const onFiles = async (list: FileList) => {
@@ -297,17 +294,9 @@ export default function Agent() {
         .map((f) => ({ name: f.name, text: f.text, images: f.images ?? undefined }));
       if (sentFiles.length) setFiles([]);
       setTurns((prev) => [...prev, { role: 'user', text: message, files: sentFiles.map((f) => f.name) }]);
-      setPhase('competitors');
-      const phaseTimer = setInterval(() => {
-        setPhase((cur) => {
-          const next = ({ competitors: 'data', data: 'analyze', analyze: 'plan', plan: 'plan' } as Record<Phase, Phase | undefined>)[cur];
-          return next ?? cur;
-        });
-      }, 900);
+      setBusy(true);
       try {
         const r = await api.agentRun({ message, mode, lang, attachments: sentFiles });
-        setPhase('done');
-        clearInterval(phaseTimer);
         const meta = r.data;
         if (mode === 'chat' && r.chat) {
           setTurns((prev) => [...prev, { role: 'assistant', text: r.chat!.text, judgedBy: r.chat!.judgedBy, meta }]);
@@ -317,27 +306,19 @@ export default function Agent() {
           throw new Error('EMPTY');
         }
         setReplies((n) => n + 1);
-        setTimeout(() => setPhase('idle'), 600);
       } catch (err) {
-        clearInterval(phaseTimer);
-        setPhase('idle');
         push(t('agent_error_title') + ' · ' + t(friendlyError((err as Error & { code?: string }).code)));
+      } finally {
+        setBusy(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [input, busy, parsing, mode, lang, files],
   );
 
-  useEffect(() => {
-    // on new assistant content, snap the phase strip back down when finished
-    if (phase === 'done') {
-      const id = setTimeout(() => setPhase('idle'), 900);
-      return () => clearTimeout(id);
-    }
-  }, [phase, replies]);
-
   // ------------------------------------------------------------ render
-  const greet = firstName() ? t('agent_greeting').replace('{name}', firstName()) : t('agent_hero_fallback');
+  const greetBase = greetName || firstName();
+  const greet = greetBase ? t('agent_greeting').replace('{name}', greetBase) : t('agent_hero_fallback');
 
   return (
     <div className={`agent-page${started ? ' started' : ''}`}>
@@ -398,7 +379,7 @@ export default function Agent() {
               )}
             </div>
           ))}
-          {busy ? <ThinkingPhases phase={phase} /> : null}
+          {busy ? <ThinkingBubble /> : null}
         </div>
       )}
 
@@ -527,19 +508,13 @@ function AgentEye() {
   );
 }
 
-function ThinkingPhases({ phase }: { phase: Phase }) {  const { t } = useLang();
-  const order = PHASES.map((p) => p.key);
-  const idx = order.indexOf(phase);
+function ThinkingBubble() {
+  const { t } = useLang();
   return (
     <div className="agent-msg agent-msg-assistant">
-      <div className="agent-bubble agent-bubble-assistant agent-phases">
-        {PHASES.map((p, i) => (
-          <div key={p.key} className={`agent-phase${i < idx ? ' done' : i === idx ? ' active' : ''}`}>
-            <span className="agent-phase-dot" />
-            <span>{t(p.labelKey)}</span>
-            {i === idx ? <span className="bspin dim" /> : <span className="agent-phase-check">✓</span>}
-          </div>
-        ))}
+      <div className="agent-bubble agent-bubble-assistant agent-thinking" aria-live="polite">
+        <span className="bspin" />
+        <span>{t('agent_thinking')}</span>
       </div>
     </div>
   );
@@ -689,7 +664,7 @@ function PlanReport({ report, judgedBy, aiError }: { report: AgentReport; judged
 }
 
 /** What the turn actually scanned — keeps every verdict auditable. */
-function DataReceipt({ meta }: { meta: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean } }) {
+function DataReceipt({ meta }: { meta: { scanned: number; hooks: number; niche: string; nicheMatched?: boolean; livePulled?: number; liveQueries?: string[]; liveError?: string } }) {
   const { t } = useLang();
   return (
     <p className="agent-receipt">
@@ -699,6 +674,18 @@ function DataReceipt({ meta }: { meta: { scanned: number; hooks: number; niche: 
             .replace('{h}', String(meta.hooks))
             .replace('{niche}', meta.niche || '—')
         : t('agent_data_note').replace('{n}', String(meta.scanned)).replace('{h}', String(meta.hooks)).replace('{niche}', meta.niche || '—')}
+      {meta.livePulled ? (
+        <>
+          {' · '}
+          {t('agent_live_note').replace('{n}', String(meta.livePulled)).replace('{q}', meta.liveQueries?.[0] ?? '')}
+        </>
+      ) : null}
+      {meta.liveError ? (
+        <>
+          {' · '}
+          {t('agent_live_err').replace('{code}', meta.liveError)}
+        </>
+      ) : null}
     </p>
   );
 }

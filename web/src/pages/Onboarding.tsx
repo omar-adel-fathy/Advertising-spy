@@ -7,7 +7,7 @@ import { Footer, TopBar } from '../ui';
 
 export default function Onboarding() {
   const { t, lang, setLang } = useLang();
-  const { me, refresh, signOut } = useAuth();
+  const { refresh, signOut } = useAuth();
   const nav = useNavigate();
   const [step, setStep] = useState(0);
   const [analyzeLang, setAnalyzeLang] = useState(lang);
@@ -19,8 +19,11 @@ export default function Onboarding() {
     setBusy(true);
     try {
       // persist brand seed + onboarding state (minor KV-light writes)
+      // NOTE: the brand name is left empty on purpose — it must never inherit
+      // the personal Google account name; the user names their business on the
+      // Brand page, or the Agent seeds it when they say "my company is called X".
       await api.brandSet({
-        name: me?.user.name ?? '',
+        name: '',
         description: '',
         niche: niche.trim(),
         tone: analyzeLang === 'ar' ? 'واثق' : 'confident',

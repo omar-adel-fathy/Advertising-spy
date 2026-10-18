@@ -9,6 +9,8 @@ import { extractJson, nimGenerate, NimContentPart } from '../nvidia';
 import { getUserById, dailyUsage, incrUsage } from '../db';
 import { jsonError, readSession } from '../auth';
 import { logEvent } from '../audit';
+import { cachedRun, actorForPlatform, apifyCacheTtlSec, hasApifyKeys } from '../apify';
+import { RawItem, normalizeItems, buildInput } from './spy';
 
 export const agent = new Hono<{ Bindings: Env }>();
 
@@ -125,6 +127,99 @@ function guessNiche(text: string): string {
   const low = text.toLowerCase();
   for (const [n, ws] of Object.entries(buckets)) if (ws.some((w) => low.includes(w))) return n;
   return '';
+}
+
+// ------------------------------------------------------------- live research
+// The agent MUST be able to answer "my company is X — inspire me" with real
+// ads, not just tell the user to go gather by hand. When the request names a
+// company/competitor and the workspace cannot answer for it, we run a SMALL
+// Ad Library sweep (10 items max per query, max 2 queries, KV-cached 12h) and
+// file the creatives into the moderation pipeline as 'pending'.
+// Cost guards: generic category words (software/fitness/…) never trigger a
+// paid pull  real free credit is the pool's scarcest resource.
+
+interface LiveOutcome {
+  pulled: number;
+  queries: string[];
+  error?: string;
+}
+
+const GENERIC_WORDS = new Set([
+  'software', 'marketing', 'fitness', 'skincare', 'wellness', 'food', 'education',
+  'company', 'brand', 'business', 'agency', 'ecommerce', 'niche', 'app', 'apps',
+  'startup', 'product', 'products', 'service', 'services', 'dictation',
+  'the', 'my', 'and', 'for', 'with', 'this', 'that',
+]);
+
+/** Brand/competitor names worth a paid sweep: "called X", "like Y and Z", quoted names. */
+export function researchQueries(message: string): string[] {
+  const out: string[] = [];
+  const push = (s?: string | null) => {
+    if (!s) return;
+    const v = s.replace(/[«»"“”'’](?=[\s.,;:?!]|$)/g, ' ').replace(/[,\.;:()\[\]]+$/g, '').replace(/\s+/g, ' ').trim();
+    if (v.length < 3 || v.length > 60) return;
+    if (GENERIC_WORDS.has(v.toLowerCase())) return;
+    if (out.some((o) => o.toLowerCase() === v.toLowerCase())) return;
+    out.push(v);
+  };
+  const text = message.replace(/[^\x09\x0a\x20-\x7e]/g, ' '); // latin runs only
+  // "a software company called Saywork" / "brand named X"
+  const called = text.match(/\b(?:called|named)\s+([A-Za-z][\w .&'-]{1,60})/i);
+  if (called) {
+    // stop at the first filler; cap to a name-like 3 words
+    const frag = called[1].split(/\s+(?:and|that|which|inspire|like|so|i|we)\b/i)[0].trim();
+    push(frag.split(/\s+/).slice(0, 3).join(' '));
+  }
+  // "inspire me like whisper flow and dictation" — competitor references
+  const like = text.match(/\b(?:like|such as|similar to|competitors?|rivals?)\s+([A-Za-z][\w .&'-]{1,60})/i);
+  if (like) {
+    const frag = like[1].split(/\s+(?:and|that|which|inspire|so|i|we)\b/i)[0].trim();
+    push(frag.split(/\s+/).slice(0, 3).join(' '));
+  }
+  // explicitly quoted brand ("Saywork")
+  const quoted = text.match(/[«"“]([^«»"”]{2,60})[»"”]/);
+  if (quoted) push(quoted[1]);
+  return out.slice(0, 2);
+}
+
+const LIVE_ITEMS_CAP = 10;
+const LIVE_QUERIES_CAP = 2;
+
+async function liveCompetitorSweep(env: Env, message: string, scoopCapLeft: number, niche: string): Promise<LiveOutcome> {
+  const queries = researchQueries(message).slice(0, LIVE_QUERIES_CAP);
+  if (!queries.length) return { pulled: 0, queries: [] };
+  if (scoopCapLeft <= 0) return { pulled: 0, queries, error: 'SCOOP_LIMIT' };
+  if (!(await hasApifyKeys(env))) return { pulled: 0, queries, error: 'NO_APIFY_KEYS' };
+  let pulled = 0;
+  let error: string | undefined;
+  const done: string[] = [];
+  const stmt = env.DB.prepare(
+    `INSERT OR IGNORE INTO listings (id, source, type, content_type, thumbnail, title, author, caption, hook, niche, url, metrics, published_at, status, created_at)
+     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',datetime('now'))`,
+  );
+  for (const q of queries) {
+    if (done.length >= LIVE_QUERIES_CAP) break;
+    const run = await cachedRun<RawItem[]>(env, actorForPlatform(env, 'meta'), buildInput(env, 'meta', q), apifyCacheTtlSec(env, 12), { timeoutSec: 300 });
+    if (!run.ok || !run.items) {
+      error = error ?? run.error ?? 'APIFY_FAILED';
+      break; // pool/source down — do not burn a second query behind a dead one
+    }
+    const rank = (it: { metrics: { views: number; likes: number } }) => it.metrics.views + it.metrics.likes;
+    const items = normalizeItems('meta', Array.isArray(run.items) ? run.items : [])
+      .filter((it) => it.caption || it.thumbnail) // drop profile-stub junk rows
+      .sort((a, b) => rank(b) - rank(a))
+      .slice(0, LIVE_ITEMS_CAP);
+    if (!items.length) continue;
+    await env.DB.batch(
+      items.map((it) =>
+        stmt.bind(it.id, it.source, it.type, it.contentType, it.thumbnail, it.title, it.author, it.caption, it.hook, niche || '', it.url, JSON.stringify(it.metrics), it.publishedAt),
+      ),
+    );
+    pulled += items.length;
+    done.push(q);
+    if (pulled >= LIVE_ITEMS_CAP) break; // one productive sweep is enough — saves credit
+  }
+  return { pulled, queries: done, error };
 }
 
 // ------------------------------------------------------------- local engine
@@ -332,7 +427,39 @@ agent.post('/run', async (c) => {
   }
 
   const niche = (brand?.niche || guessNiche(`${message} ${body.attachments?.map((a) => a.text).join(' ') ?? ''}`) || '').toLowerCase().slice(0, 40);
-  const data = await pullRealData(c.env, user.id, niche);
+  let data = await pullRealData(c.env, user.id, niche);
+
+  // When the request names the user's company or competitors and the stored
+  // workspace cannot speak for them yet, run a small live Ad Library sweep and
+  // file the results into the workspace — then the report below cites REAL
+  // creatives instead of just telling the user to go gather everything by hand.
+  // Skipped entirely when the stored pool already covers the request (cost).
+  let live: LiveOutcome = { pulled: 0, queries: [] };
+  const queries = researchQueries(message);
+  if (queries.length && data.listings.length < 12) {
+    await logEvent(c.env, user.id, 'agent.live', `${queries.join('|')}:${data.listings.length}`);
+    const scoopCap = parseInt(c.env.DAILY_SCOOPS ?? '10', 10);
+    const scoopLeft = scoopCap - (await dailyUsage(c.env, user.id, 'scoop'));
+    live = await liveCompetitorSweep(c.env, message, scoopLeft, niche);
+    for (let i = 0; i < live.queries.length; i++) await incrUsage(c.env, user.id, 'scoop');
+    if (live.pulled) data = await pullRealData(c.env, user.id, niche);
+    else if (live.error) await logEvent(c.env, user.id, 'agent.live_failed', live.error);
+  }
+
+  // Brand-name auto-seed: "I'm a software company called Saywork" — greeting,
+  // kits and reports then use the business name instead of the personal name.
+  // Only fills an unseeded brand (empty or identical to the account name);
+  // never overwrites a deliberately set brand.
+  const seedName = queries[0];
+  if (seedName && (!brand || !brand.name?.trim() || brand.name.trim().toLowerCase() === (user.name ?? '').trim().toLowerCase())) {
+    const seeded: BrandLite = { ...(brand ?? { name: '', description: '', niche, tone: '' }), name: seedName };
+    await c.env.DB
+      .prepare(`INSERT INTO brands (user_id, payload, updated_at) VALUES (?1, ?2, datetime('now'))
+                ON CONFLICT(user_id) DO UPDATE SET payload = ?2, updated_at = datetime('now')`)
+      .bind(user.id, JSON.stringify(seeded))
+      .run();
+    brand = seeded;
+  }
 
   const realBlock = data.listings
     .map((l, i) => `${i + 1}. [${l.platform}] author:${l.author || '?'} ER:${l.er}% views:${l.views}\n   HOOK: ${l.hook}`)
@@ -361,7 +488,7 @@ agent.post('/run', async (c) => {
     if (run.text) {
       const parsed = extractJson<{ summary?: string }>(run.text);
       const text = ((parsed?.summary ?? '').slice(0, 1200) || firstLine(run.text)).trim();
-      if (text) return c.json({ chat: { text, judgedBy: 'nvidia_ai' }, remainingToday: Math.max(0, cap - used - 1), data: scanMeta(data, niche) });
+      if (text) return c.json({ chat: { text, judgedBy: 'nvidia_ai' }, remainingToday: Math.max(0, cap - used - 1), data: scanMeta(data, niche, live) });
     }
     // honest local fallback — only what the user's own data supports
     return c.json({
@@ -377,7 +504,7 @@ agent.post('/run', async (c) => {
               : `Your workspace holds no gathered data yet. Gather competitor creatives from the Spy page and save the strongest hooks in Saved — then I will produce the full plan on real numbers.`,
       },
       remainingToday: Math.max(0, cap - used - 1),
-      data: scanMeta(data, niche),
+      data: scanMeta(data, niche, live),
     });
   }
 
@@ -401,7 +528,7 @@ agent.post('/run', async (c) => {
         report: sanitizeReport(parsed, competitors),
         judgedBy: 'nvidia_ai',
         remainingToday: Math.max(0, cap - used - 1),
-        data: scanMeta(data, niche),
+        data: scanMeta(data, niche, live),
       });
     }
   }
@@ -412,7 +539,7 @@ agent.post('/run', async (c) => {
     judgedBy: 'heuristic',
     aiError: run.error ?? (run.text ? 'NIM_BAD_JSON' : 'NIM_EMPTY'),
     remainingToday: Math.max(0, cap - used - 1),
-    data: scanMeta(data, niche),
+    data: scanMeta(data, niche, live),
   });
 });
 
@@ -421,9 +548,19 @@ interface ScanMeta {
   hooks: number;
   niche: string;
   nicheMatched: boolean;
+  livePulled?: number;
+  liveQueries?: string[];
+  liveError?: string;
 }
-function scanMeta(data: { listings: { length: number }; hooks: { length: number }; nicheMatched: boolean }, niche: string): ScanMeta {
-  return { scanned: data.listings.length, hooks: data.hooks.length, niche, nicheMatched: data.nicheMatched };
+function scanMeta(data: { listings: { length: number }; hooks: { length: number }; nicheMatched: boolean }, niche: string, live: LiveOutcome): ScanMeta {
+  return {
+    scanned: data.listings.length,
+    hooks: data.hooks.length,
+    niche,
+    nicheMatched: data.nicheMatched,
+    ...(live.pulled ? { livePulled: live.pulled, liveQueries: live.queries } : {}),
+    ...(live.error && !live.pulled ? { liveError: live.error } : {}),
+  };
 }
 
 function firstLine(text: string): string {

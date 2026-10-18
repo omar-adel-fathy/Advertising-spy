@@ -32,7 +32,8 @@ export interface MediaItem {
  *  - apify/instagram-scraper: directUrls (URLs win over search) / search+searchType, resultsType posts
  *  - api-ninja/youtube-search-scraper: query + maxResults + type video
  *  - apify/facebook-ads-scraper: startUrls = Ad Library keyword search URL + resultsLimit
- */
+ * Pull sizes are deliberately SMALL (12-15): Ad Library and PPR actors bill per
+ * item, and the free-credit pool is the scarcest resource in the product. */
 export function buildInput(env: Env, platform: string, query: string, intent: 'ads' | 'accounts' = 'ads'): Record<string, unknown> {
   const raw = query.trim();
   const q = raw.replace(/^@/, '').trim();
@@ -52,27 +53,27 @@ export function buildInput(env: Env, platform: string, query: string, intent: 'a
       // profiles only when the query is an explicit @handle; otherwise Top search
       // (searchSection '' = Top, which mixes videos and profiles per the schema example)
       return isHandle
-        ? { profiles: [q], profileScrapeSections: ['videos'], profileSorting: 'latest', resultsPerPage: 30, excludePinnedPosts: false }
-        : { searchQueries: [raw], searchSection: '', resultsPerPage: 30, maxProfilesPerQuery: intent === 'accounts' ? 10 : 4 };
+        ? { profiles: [q], profileScrapeSections: ['videos'], profileSorting: 'latest', resultsPerPage: 12, excludePinnedPosts: false }
+        : { searchQueries: [raw], searchSection: '', resultsPerPage: 12, maxProfilesPerQuery: intent === 'accounts' ? 4 : 2 };
     case 'instagram': {
       // directUrls wins over search in the actor, so map query kinds explicitly
-      if (raw.startsWith('#')) return { directUrls: [`https://www.instagram.com/explore/tags/${q}/`], resultsType: 'posts', resultsLimit: 30, addParentData: true };
-      if (intent === 'accounts') return { search: q, searchType: 'user', searchLimit: 20 };
-      if (isHandle) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 30, addParentData: true };
-      if (!raw.includes(' ')) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 30, addParentData: true };
-      return { search: q, searchType: 'hashtag', searchLimit: 30, addParentData: true };
+      if (raw.startsWith('#')) return { directUrls: [`https://www.instagram.com/explore/tags/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
+      if (intent === 'accounts') return { search: q, searchType: 'user', searchLimit: 8 };
+      if (isHandle) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
+      if (!raw.includes(' ')) return { directUrls: [`https://www.instagram.com/${q}/`], resultsType: 'posts', resultsLimit: 12, addParentData: true };
+      return { search: q, searchType: 'hashtag', searchLimit: 12, addParentData: true };
     }
     case 'youtube':
-      return { query: raw, maxResults: 30, type: 'video' };
+      return { query: raw, maxResults: 12, type: 'video' };
     case 'meta':
       return {
         startUrls: [
           `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&media_type=all&search_type=keyword_unified&q=${encodeURIComponent(raw)}`,
         ],
-        resultsLimit: 30,
+        resultsLimit: 15,
       };
     default:
-      return { searchQueries: [raw], resultsPerPage: 30 };
+      return { searchQueries: [raw], resultsPerPage: 12 };
   }
 }
 
@@ -222,6 +223,16 @@ export function normalizeItems(platform: Platform, items: RawItem[]): MediaItem[
     const caption = extractHookText(it);
     const thumb = thumbOf(it);
     if (!caption && !thumb) continue;
+    const m = {
+      views: num(it.viewCount ?? it.views ?? it.playCount ?? it.plays ?? it.videoViewCount ?? it.videoPlayCount ?? it.video_play_count),
+      likes: num(it.likes ?? it.likeCount ?? it.diggCount ?? it.likesCount),
+      comments: num(it.comments ?? it.commentCount ?? it.commentsCount),
+      shares: num(it.shares ?? it.shareCount),
+      saves: num(it.saves ?? it.saveCount ?? it.collectCount),
+    };
+    // junk guard: search results mix in PROFILE rows (avatar photo, no copy, no
+    // metrics). Real creatives always carry copy (Meta/UGC) or real engagement.
+    if (!caption && !(thumb && (m.views || m.likes || m.comments || m.shares || m.saves))) continue;
     const author =
       (typeof it.author === 'string' && it.author.trim() ? it.author : '') ||
       firstStr(it, ['channelTitle']) ||
@@ -246,13 +257,7 @@ export function normalizeItems(platform: Platform, items: RawItem[]): MediaItem[
         firstStr(it, ['url', 'contentUrl', 'webUrl', 'webVideoUrl']) ||
         (it.videoId ? `https://www.youtube.com/watch?v=${it.videoId}` : '') ||
         (it.shortCode ? `https://instagram.com/p/${it.shortCode}` : ''),
-      metrics: {
-        views: num(it.viewCount ?? it.views ?? it.playCount ?? it.plays ?? it.videoViewCount ?? it.videoPlayCount ?? it.video_play_count),
-        likes: num(it.likes ?? it.likeCount ?? it.diggCount ?? it.likesCount),
-        comments: num(it.comments ?? it.commentCount ?? it.commentsCount),
-        shares: num(it.shares ?? it.shareCount),
-        saves: num(it.saves ?? it.saveCount ?? it.collectCount),
-      },
+      metrics: m,
       publishedAt: isoPublished(it),
     });
   }
@@ -382,9 +387,10 @@ spy.get('/profiles', async (c) => {
       );
     }
   } else {
-    // cascade: TikTok first (cheap discovery), Instagram only when thin/deep
+    // cascade: TikTok first (cheap discovery), Instagram only when thin/deep —
+    // each extra platform run bills the Apify pool, so we cascade reluctantly
     await runOne('tiktok');
-    if ((deep || out.length < 6) && out.length < 20) await runOne('instagram');
+    if ((deep || out.length < 3) && out.length < 20) await runOne('instagram');
   }
   return c.json({ hits: out, platform: single ? wanted : 'auto' });
 });
